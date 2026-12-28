@@ -396,3 +396,8 @@ def test_only_a_spent_z_crystal_can_be_missing(
     ps["sides"][side]["pokemon"][0]["item"] = ps_item
     name = "user tracked item" if who == "user" else "opponent item"
     assert is_mismatch == (name in keys(battle, ps))
+
+
+def test_protect_during_the_turn_is_not_a_mismatch(battle, ps):
+    ps["sides"]["p2"]["volatiles"]["protect"] = {"duration": 1}
+    assert keys(battle, ps) == set()

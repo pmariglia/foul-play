@@ -47,6 +47,8 @@ class GenerationMechanics:
     # in gen1/gen2 the damage is dealt after the pokemon moves instead
     toxic_count_increments_end_of_turn: bool = True
 
+    # gen2 does not mark the later turns of e.g. outrage with `[from] lockedmove`
+    locked_move_is_marked: bool = True
     # whether a pokemon stops being locked into e.g. outrage when it misses or is blocked
     locked_move_must_hit: bool = True
     # gen3/gen4 the pokemon is locked until the end of the turn, rather than until it has moved.
@@ -154,6 +156,7 @@ GEN2 = replace(
     GEN3,
     max_pp=_gen_1_2_max_pp,
     toxic_count_increments_end_of_turn=False,
+    locked_move_is_marked=False,
     locked_move_must_hit=False,
     locked_move_ends_at_end_of_turn=False,
     taunt_duration_increments_end_of_turn=False,

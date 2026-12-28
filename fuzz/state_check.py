@@ -35,6 +35,9 @@ IGNORED_PS_VOLATILES = {
     "trapper",  # on the pokemon that trapped the other one, which has `trapped`
     # foul-play leaves it out on purpose, see `prepare` in fp/battle/protocol.py
     "chillyreception",
+    # these end with the turn, so they are only seen when a pokemon is replaced during it. Nothing can
+    # attack into them anymore at that point
+    *constants.PROTECT_VOLATILE_STATUSES,
 }
 
 # volatiles only foul-play has

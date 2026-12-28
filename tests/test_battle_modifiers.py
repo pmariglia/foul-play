@@ -10725,6 +10725,14 @@ class TestLockedMove:
         locked = []
         for turn_number, messages in enumerate(turns, start=2):
             result = ""
+            if locked and locked[-1][1] == "Y" and self.battle.generation != "gen2":
+                # PS marks the later turns
+                messages = [
+                    m + "|[from] lockedmove"
+                    if "|Outrage|" in m and "[from] lockedmove" not in m
+                    else m
+                    for m in messages
+                ]
             for chunk in (messages, ["|", "|upkeep", f"|turn|{turn_number}"]):
                 self.battle.msg_list = list(chunk)
                 process_battle_updates(self.battle)
@@ -10800,6 +10808,108 @@ class TestLockedMove:
         ]
         process_battle_updates(self.battle)
         assert [] == self.battle.user.active.volatile_statuses
+
+
+class TestNewLockedMoveWhileConfused:
+    FIRST_USE = "|move|p2a: Garchomp|Outrage|p1a: Weedle"
+    LATER_USE = "|move|p2a: Garchomp|Outrage|p1a: Weedle|[from] lockedmove"
+
+    def is_locked_after(self, generation, *moves):
+        battle = Battle(None)
+        battle.generation = generation
+        battle.mode = StandardBattleMode()
+        battle.user.name = "p1"
+        battle.opponent.name = "p2"
+        battle.user.active = Pokemon("weedle", 100)
+        battle.user.last_selected_move = LastUsedMove("weedle", "tackle", 0)
+        battle.opponent.active = Pokemon("garchomp", 100)
+        # its confusion from fatigue is not shown because it is confused already
+        battle.opponent.active.volatile_statuses = [constants.CONFUSION]
+        for move_message in moves:
+            battle.msg_list = [move_message, "|-damage|p1a: Weedle|50/100", "|upkeep"]
+            process_battle_updates(battle)
+        locked = battle.opponent.active.volatile_statuses.count(constants.LOCKED_MOVE)
+        assert locked <= 1
+        return bool(locked)
+
+    @pytest.mark.parametrize("generation", ["gen3", "gen5", "gen9"])
+    @pytest.mark.parametrize(
+        "moves, locked",
+        [
+            # the first one ended after two turns
+            ([FIRST_USE, LATER_USE, FIRST_USE], True),
+            ([FIRST_USE, LATER_USE, FIRST_USE, LATER_USE], True),
+            ([FIRST_USE, LATER_USE, LATER_USE], False),
+            (
+                [FIRST_USE, LATER_USE, "|move|p2a: Garchomp|Earthquake|p1a: Weedle"],
+                False,
+            ),
+        ],
+    )
+    def test_move_without_the_marker_starts_a_new_lock(self, generation, moves, locked):
+        assert locked == self.is_locked_after(generation, *moves)
+
+    def test_gen2_does_not_have_the_marker(self):
+        assert not self.is_locked_after("gen2", *[self.FIRST_USE] * 3)
+
+
+class TestBoosterEnergy:
+    @pytest.fixture(autouse=True)
+    def _setup(self):
+        self.battle = Battle(None)
+        self.battle.generation = "gen9"
+        self.battle.mode = StandardBattleMode()
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.battle.user.active = Pokemon("pincurchin", 100)
+        self.battle.user.last_selected_move = LastUsedMove("pincurchin", "scald", 0)
+        self.battle.opponent.active = Pokemon("caterpie", 100)
+
+    def ruled_out_after(self, name, *messages):
+        self.battle.opponent.reserve = [Pokemon(name, 100)]
+        self.battle.msg_list = [
+            "|switch|p2a: Opponent|{}, L100|100/100".format(name),
+            *messages,
+        ]
+        process_battle_updates(self.battle)
+        assert name == self.battle.opponent.active.name
+        return "boosterenergy" in self.battle.opponent.active.impossible_items
+
+    @pytest.mark.parametrize(
+        "name, terrain, weather, ruled_out",
+        [
+            ("ironthorns", None, None, True),
+            ("ironthorns", constants.Terrain.ELECTRIC, None, False),
+            ("ironthorns", None, constants.Weather.SUN, True),
+            ("greattusk", None, constants.Weather.SUN, False),
+            ("greattusk", None, constants.Weather.RAIN, True),
+            ("greattusk", constants.Terrain.ELECTRIC, None, True),
+            ("caterpie", constants.Terrain.ELECTRIC, constants.Weather.SUN, True),
+        ],
+    )
+    def test_not_ruled_out_when_the_field_activates_the_ability(
+        self, name, terrain, weather, ruled_out
+    ):
+        self.battle.field = terrain
+        self.battle.weather = weather
+        assert ruled_out == self.ruled_out_after(name)
+
+    def test_field_that_changes_after_both_sides_switched_in(self):
+        assert not self.ruled_out_after(
+            "ironthorns",
+            "|-fieldstart|move: Electric Terrain|[from] ability: Electric Surge|[of] p1a: Pincurchin",
+            "|-activate|p2a: Opponent|ability: Quark Drive",
+            "|-start|p2a: Opponent|quarkdriveatk",
+        )
+
+    def test_stays_ruled_out_when_the_field_changes_later(self):
+        assert self.ruled_out_after(
+            "ironthorns",
+            "|move|p2a: Opponent|Stone Edge|p1a: Pincurchin",
+            "|-damage|p1a: Pincurchin|50/100",
+            "|-fieldstart|move: Electric Terrain|[from] ability: Electric Surge|[of] p1a: Pincurchin",
+            "|-activate|p2a: Opponent|ability: Quark Drive",
+        )
 
 
 class TestTrapped:

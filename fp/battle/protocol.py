@@ -226,6 +226,17 @@ def user_just_switched_into_zoroark(battle, is_drag):
     )
 
 
+def _booster_energy_is_not_needed(battle, pkmn: Pokemon) -> bool:
+    """Whether the field already activates the pokemon's ability, so that booster energy is not used"""
+    return (
+        battle.effective_weather == constants.Weather.SUN
+        and could_have_ability(pkmn, "protosynthesis")
+    ) or (
+        battle.field == constants.Terrain.ELECTRIC
+        and could_have_ability(pkmn, "quarkdrive")
+    )
+
+
 def switch_or_drag(battle, msg: Switch):
     side = battle.side(msg.pokemon.side)
     other_side = battle.other_side(side)
@@ -577,6 +588,8 @@ def switch_or_drag(battle, msg: Switch):
             pkmn.impossible_abilities.add(ability)
 
     for item in ITEMS_REVEALED_ON_SWITCH_IN:
+        if item == "boosterenergy" and _booster_energy_is_not_needed(battle, pkmn):
+            continue
         if item not in pkmn.impossible_items:
             logger.info(
                 "{} switched in, adding {} to impossible items".format(pkmn.name, item)
@@ -1211,6 +1224,17 @@ def activate(battle, msg: Activate):
             )
         )
         pkmn.substitute_hit = True
+
+    # |-activate|p1a: Iron Thorns|ability: Quark Drive
+    # |-activate|p1a: Iron Thorns|ability: Quark Drive|[fromitem]
+    if (
+        effect.id in ("quarkdrive", "protosynthesis")
+        and "fromitem" not in kwargs
+        and not pkmn.acted_since_switch_in
+    ):
+        # both sides switched in, and the opposing pokemon changed the field after `switch_or_drag`
+        # ruled the item out
+        pkmn.impossible_items.discard("boosterenergy")
 
     # |-activate|p1a: Aggron|trapped
     if effect.id == constants.TRAPPED and (
@@ -2738,6 +2762,17 @@ def update_locked_move(battle: Battle, msg: Move, messages: list[Message]):
 
     To be called after `msg` was applied, with the messages that came after it
     """
+    side = battle.side(msg.user.side)
+    pkmn = side.active
+    if (
+        battle.gen.locked_move_is_marked
+        and msg.kwargs.from_ is None
+        and constants.LOCKED_MOVE in pkmn.volatile_statuses
+    ):
+        # the pokemon chose this move, so its previous lock is over. That is not always announced:
+        # the confusion it causes is not shown for a pokemon that is confused already
+        remove_locked_move(pkmn)
+
     move_self = all_move_json.get(msg.move_id, {}).get(constants.SELF) or {}
     if move_self.get(constants.VOLATILE_STATUS) != constants.LOCKED_MOVE:
         return
@@ -2747,8 +2782,6 @@ def update_locked_move(battle: Battle, msg: Move, messages: list[Message]):
     ):
         return
 
-    side = battle.side(msg.user.side)
-    pkmn = side.active
     was_locked = constants.LOCKED_MOVE in pkmn.volatile_statuses
     side.locked_move_continues = True
     if battle.gen.locked_move_must_hit and _move_was_unsuccessful(msg, messages):
