@@ -25,6 +25,7 @@ from fp.battle.state import Battle
 from fp.battle.state import Pokemon
 from fp.battle.state import Move
 from fp.battle.state import LastUsedMove
+from fp.battle.state import StatRange
 from fp.battle.state import DamageDealt
 from fp.battle.state import boost_multiplier_lookup
 
@@ -10089,3 +10090,188 @@ class TestRuleOutLeftovers:
         # it was still blocked on the turn that it ends
         assert not self.leftovers_is_ruled_out("|-end|p2a: Caterpie|" + effect)
         assert self.leftovers_is_ruled_out()
+
+
+class TestSpeedRangeModifiers:
+    """The bot has 200 speed and moves first unless stated otherwise"""
+
+    @pytest.fixture(autouse=True)
+    def _setup(self):
+        self.battle = Battle(None)
+        self.battle.generation = "gen9"
+        self.battle.mode = StandardBattleMode()
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.battle.user.active = Pokemon("pikachu", 100)
+        self.battle.user.active.stats[constants.SPEED] = 200
+        self.battle.opponent.active = Pokemon("caterpie", 100)
+        self.battle.user.last_selected_move = LastUsedMove("pikachu", "tackle", 0)
+
+    def speed_range(self, *messages, bot_first=True):
+        if not messages:
+            messages = [
+                "|move|p1a: Pikachu|Tackle|p2a: Caterpie",
+                "|move|p2a: Caterpie|Tackle|p1a: Pikachu",
+            ]
+            if not bot_first:
+                messages.reverse()
+        check_speed_ranges(self.battle, parse_lines(messages))
+        return tuple(self.battle.opponent.active.speed_range)
+
+    def is_skipped(self, *messages, **kwargs):
+        return (0, float("inf")) == self.speed_range(*messages, **kwargs)
+
+    @pytest.mark.parametrize(
+        "ability, weather",
+        [
+            ("chlorophyll", constants.Weather.SUN),
+            ("chlorophyll", constants.Weather.DESOLATE_LAND),
+            ("swiftswim", constants.Weather.RAIN),
+            ("swiftswim", constants.Weather.HEAVY_RAIN),
+            ("sandrush", constants.Weather.SAND),
+            ("slushrush", constants.Weather.SNOW),
+        ],
+    )
+    def test_bots_weather_ability(self, ability, weather):
+        self.battle.user.active.ability = ability
+        assert (0, 200) == self.speed_range()
+        self.battle.opponent.active.speed_range = StatRange(0, float("inf"))
+        self.battle.weather = weather
+        assert (0, 400) == self.speed_range()
+
+    def test_bots_quick_feet_with_any_status(self):
+        self.battle.user.active.ability = "quickfeet"
+        self.battle.user.active.status = constants.Status.TOXIC
+        assert (0, 300) == self.speed_range()
+
+    def test_bots_quark_drive(self):
+        self.battle.user.active.volatile_statuses.append("quarkdrivespe")
+        assert (0, 300) == self.speed_range()
+
+    def test_opponents_quark_drive(self):
+        self.battle.opponent.active.volatile_statuses.append("quarkdrivespe")
+        assert (0, 133) == self.speed_range()
+
+    def test_bots_unburden_ends_when_it_switches_out(self):
+        self.battle.user.active.ability = "unburden"
+        self.battle.user.active.item = None
+        assert (0, 200) == self.speed_range()
+        self.battle.opponent.active.speed_range = StatRange(0, float("inf"))
+        self.battle.user.active.volatile_statuses.append("unburden")
+        assert (0, 400) == self.speed_range()
+
+    def test_maximum_allows_for_rounding(self):
+        # 401 speed is 200 while paralyzed, which ties with the bot
+        self.battle.opponent.active.status = constants.Status.PARALYZED
+        assert (0, 401) == self.speed_range()
+
+    def test_opponents_speed_ability_is_considered_once_it_is_known(self):
+        self.battle.weather = constants.Weather.RAIN
+        self.battle.opponent.active.ability = "swiftswim"
+        assert self.is_skipped(bot_first=False)
+
+    def test_opponent_that_could_have_quick_feet_with_toxic(self):
+        self.battle.opponent.active = Pokemon("ursaring", 100)
+        assert not self.is_skipped(bot_first=False)
+        self.battle.opponent.active = Pokemon("ursaring", 100)
+        self.battle.opponent.active.status = constants.Status.TOXIC
+        assert self.is_skipped(bot_first=False)
+
+    def test_bots_status_move_with_mycelium_might(self):
+        # it moves after everything with the same priority
+        self.battle.user.active.ability = "myceliummight"
+        assert self.is_skipped(
+            "|move|p2a: Caterpie|Tackle|p1a: Pikachu",
+            "|move|p1a: Pikachu|Spore|p2a: Caterpie",
+        )
+        assert (200, float("inf")) == self.speed_range(bot_first=False)
+
+    def test_traced_prankster(self):
+        self.battle.user.active.ability = "prankster"
+        assert self.is_skipped(
+            "|move|p1a: Pikachu|Toxic|p2a: Caterpie",
+            "|move|p2a: Caterpie|Tackle|p1a: Pikachu",
+        )
+
+    def test_mega_evolving_that_turn(self):
+        assert self.is_skipped(
+            "|-mega|p2a: Caterpie|Caterpie|Caterpite",
+            "|move|p1a: Pikachu|Tackle|p2a: Caterpie",
+            "|move|p2a: Caterpie|Tackle|p1a: Pikachu",
+        )
+
+    @pytest.mark.parametrize("side", ["user", "opponent"])
+    @pytest.mark.parametrize("generation, skipped", [("gen4", True), ("gen5", False)])
+    def test_simple_with_speed_boosts(self, side, generation, skipped):
+        # from gen5 the doubled boosts are in the protocol
+        self.battle.generation = generation
+        active = getattr(self.battle, side).active
+        active.ability = "simple"
+        active.boosts[constants.SPEED] = -1
+        assert skipped == self.is_skipped()
+
+
+class TestSpeedRangeIsForgotten:
+    @pytest.fixture(autouse=True)
+    def _setup(self):
+        self.battle = Battle(None)
+        self.battle.generation = "gen9"
+        self.battle.mode = StandardBattleMode()
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.battle.user.active = Pokemon("pikachu", 100)
+        self.battle.opponent.active = Pokemon("caterpie", 100)
+
+    def test_forme_change_with_another_speed(self):
+        eiscue = Pokemon("eiscue", 100)
+        eiscue.speed_range = StatRange(100, 200)
+        eiscue.forme_change("Eiscue-Noice, L100")
+        assert (0, float("inf")) == eiscue.speed_range
+
+    def test_forme_change_with_the_same_speed(self):
+        aegislash = Pokemon("aegislash", 100)
+        aegislash.speed_range = StatRange(100, 200)
+        aegislash.forme_change("Aegislash-Blade, L100")
+        assert (100, 200) == aegislash.speed_range
+
+    def test_switching_in_as_another_forme(self):
+        minior = Pokemon("minior", 100)
+        minior.forme_change("Minior-Meteor, L100")
+        minior.speed_range = StatRange(0, 169)
+        self.battle.opponent.reserve = [minior]
+        switch_or_drag(
+            self.battle,
+            parse_as(
+                protocol_messages.Switch,
+                ["", "switch", "p2a: Minior", "Minior, L100", "100/100"],
+            ),
+        )
+        assert "minior" == self.battle.opponent.active.name
+        assert (0, float("inf")) == self.battle.opponent.active.speed_range
+
+    @pytest.mark.parametrize(
+        "messages",
+        [
+            ["|-enditem|p2a: Caterpie|Choice Scarf|[from] move: Knock Off"],
+            [
+                "|-item|p1a: Pikachu|Choice Scarf|[from] move: Trick",
+                "|-item|p2a: Caterpie|Leftovers|[from] move: Trick",
+            ],
+            [
+                "|-item|p1a: Pikachu|Choice Scarf|[from] move: Trick",
+                "|-enditem|p2a: Caterpie|Choice Scarf|[silent]",
+            ],
+        ],
+        ids=["knockoff", "trick", "trick-without-item"],
+    )
+    def test_losing_choice_scarf(self, messages):
+        self.battle.opponent.active.speed_range = StatRange(300, 400)
+        self.battle.msg_list = messages
+        process_battle_updates(self.battle)
+        assert (200, 400) == self.battle.opponent.active.speed_range
+
+    def test_losing_another_item(self):
+        self.battle.opponent.active.speed_range = StatRange(300, 400)
+        self.battle.msg_list = ["|-enditem|p2a: Caterpie|Leftovers"]
+        process_battle_updates(self.battle)
+        assert (300, 400) == self.battle.opponent.active.speed_range

@@ -50,6 +50,9 @@ class GenerationMechanics:
     # gen3 consecutive sleep talks modify rest/sleep turns on switch-out
     tracks_consecutive_sleep_talks: bool = False
 
+    # gen4 simple doubles the effect of stat stages, later it doubles the stages when they are gained
+    simple_doubles_effective_stages: bool = False
+
     # gen1 binding moves (wrap etc.) lock the opponent until released
     partial_trapping_mechanics: bool = False
 
@@ -104,6 +107,7 @@ GEN4 = replace(
     has_team_preview=False,
     rest_turns_reset_on_switch=False,
     taunt_duration_increments_end_of_turn=True,
+    simple_doubles_effective_stages=True,
 )
 GEN3 = replace(
     GEN4,

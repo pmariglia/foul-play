@@ -383,7 +383,7 @@ def switch_or_drag(battle, msg: Switch):
             pkmn.name = temp_pkmn.name
             # a temporary forme reverts on switch-out and has different stats,
             # e.g. minior-meteor switching back in as minior
-            pkmn.base_stats = temp_pkmn.base_stats
+            pkmn.set_base_stats(temp_pkmn.base_stats)
             pkmn.types = temp_pkmn.types
             pkmn.stats = calculate_stats(
                 pkmn.base_stats, pkmn.level, nature=pkmn.nature, evs=pkmn.evs
@@ -1633,6 +1633,10 @@ def set_item(battle, msg: Item):
         )
         side.active.removed_item = side.active.item
 
+    # the item came from the other side's active pokemon
+    if from_item_swapping_move and item == "choicescarf":
+        other_side.active.on_choice_scarf_lost()
+
     # when the bot gets tricked we set the opponent's removed item
     if (
         from_item_swapping_move
@@ -1681,6 +1685,9 @@ def remove_item(battle, msg: EndItem):
 def _remove_active_item(side, item):
     logger.info("Removing {}'s item: {}".format(side.active.name, item))
     side.active.item = None
+
+    if item == "choicescarf":
+        side.active.on_choice_scarf_lost()
 
     if side.active.removed_item is None:
         logger.info("Setting {}'s removed item to {}".format(side.active.name, item))

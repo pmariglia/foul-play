@@ -119,6 +119,8 @@ class Weather(StrEnum):
 
 
 HAIL_OR_SNOW = {Weather.HAIL, Weather.SNOW}
+SUNNY_WEATHERS = {Weather.SUN, Weather.DESOLATE_LAND}
+RAINY_WEATHERS = {Weather.RAIN, Weather.HEAVY_RAIN}
 
 PRIMAL_WEATHERS = {Weather.DESOLATE_LAND, Weather.HEAVY_RAIN, Weather.DELTA_STREAM}
 

@@ -1,5 +1,6 @@
 from copy import deepcopy
 import logging
+from math import ceil
 
 from fp import constants
 from fp.data import all_move_json
@@ -25,6 +26,7 @@ from fp.battle.protocol_messages import (
     EndItem,
     Heal,
     Message,
+    Mega,
     Miss,
     Move,
     Replace,
@@ -91,6 +93,8 @@ def _turn_order_is_unreliable(battle, messages: list[Message]) -> bool:
     return any(
         # if either side switched, there is nothing to compare
         _is_switch(msg)
+        # the speed that decided the order may be from before or after mega-evolving
+        or isinstance(msg, Mega)
         # a pokemon that could not move or hit itself in confusion
         # may have chosen a priority move
         or isinstance(msg, Cant)
@@ -104,44 +108,45 @@ def _turn_order_is_unreliable(battle, messages: list[Message]) -> bool:
     )
 
 
+def _could_ever_have_ability(pokemon, ability: str) -> bool:
+    # includes an ability its species does not have, e.g. from trace
+    return pokemon.ability == ability or ability in [
+        normalize_name(a) for a in pokedex[pokemon.name][constants.ABILITIES].values()
+    ]
+
+
+def _could_have_ability(pokemon, ability: str) -> bool:
+    if pokemon.ability is not None:
+        return pokemon.ability == ability
+    return _could_ever_have_ability(pokemon, ability)
+
+
+def could_move_last_in_priority_bracket(pokemon, move_name) -> bool:
+    return (
+        move_name in all_move_json
+        and all_move_json[move_name][constants.CATEGORY]
+        == constants.MoveCategory.STATUS
+        and _could_ever_have_ability(pokemon, "myceliummight")
+    )
+
+
 def can_have_priority_modified(battle, pokemon, move_name):
     return (
-        "prankster"
-        in [
-            normalize_name(a)
-            for a in pokedex[pokemon.name][constants.ABILITIES].values()
-        ]
+        _could_ever_have_ability(pokemon, "prankster")
         or (move_name == "grassyglide" and battle.field == constants.Terrain.GRASSY)
-        or (
-            move_name in all_move_json
-            and all_move_json[move_name][constants.CATEGORY]
-            == constants.MoveCategory.STATUS
-            and "myceliummight"
-            in [
-                normalize_name(a)
-                for a in pokedex[pokemon.name][constants.ABILITIES].values()
-            ]
-        )
+        or could_move_last_in_priority_bracket(pokemon, move_name)
         # gale wings gives flying moves +1 priority. From gen7 that is only at full HP,
         # but the HP when the move was used is not known here
         or (
             move_name in all_move_json
             and all_move_json[move_name][constants.TYPE] == "flying"
-            and "galewings"
-            in [
-                normalize_name(a)
-                for a in pokedex[pokemon.name][constants.ABILITIES].values()
-            ]
+            and _could_ever_have_ability(pokemon, "galewings")
         )
         # triage gives healing moves, including draining moves like giga drain, +3 priority
         or (
             move_name in all_move_json
             and all_move_json[move_name].get("flags", {}).get("heal")
-            and "triage"
-            in [
-                normalize_name(a)
-                for a in pokedex[pokemon.name][constants.ABILITIES].values()
-            ]
+            and _could_ever_have_ability(pokemon, "triage")
         )
     )
 
@@ -175,68 +180,37 @@ def ditto_is_active(battle):
 
 def can_have_speed_modified(battle, pokemon):
     return (
-        (
-            pokemon.item is None
-            and "unburden"
-            in [
-                normalize_name(a)
-                for a in pokedex[pokemon.name][constants.ABILITIES].values()
-            ]
+        (pokemon.item is None and _could_ever_have_ability(pokemon, "unburden"))
+        or (
+            battle.weather in constants.RAINY_WEATHERS
+            and _could_have_ability(pokemon, "swiftswim")
         )
         or (
-            battle.weather == constants.Weather.RAIN
-            and pokemon.ability is None
-            and "swiftswim"
-            in [
-                normalize_name(a)
-                for a in pokedex[pokemon.name][constants.ABILITIES].values()
-            ]
-        )
-        or (
-            battle.weather == constants.Weather.SUN
-            and pokemon.ability is None
-            and "chlorophyll"
-            in [
-                normalize_name(a)
-                for a in pokedex[pokemon.name][constants.ABILITIES].values()
-            ]
+            battle.weather in constants.SUNNY_WEATHERS
+            and _could_have_ability(pokemon, "chlorophyll")
         )
         or (
             battle.weather == constants.Weather.SAND
-            and pokemon.ability is None
-            and "sandrush"
-            in [
-                normalize_name(a)
-                for a in pokedex[pokemon.name][constants.ABILITIES].values()
-            ]
+            and _could_have_ability(pokemon, "sandrush")
         )
         or (
             battle.weather in constants.HAIL_OR_SNOW
-            and pokemon.ability is None
-            and "slushrush"
-            in [
-                normalize_name(a)
-                for a in pokedex[pokemon.name][constants.ABILITIES].values()
-            ]
+            and _could_have_ability(pokemon, "slushrush")
         )
         or (
             battle.field == constants.Terrain.ELECTRIC
-            and pokemon.ability is None
-            and "surgesurfer"
-            in [
-                normalize_name(a)
-                for a in pokedex[pokemon.name][constants.ABILITIES].values()
-            ]
+            and _could_have_ability(pokemon, "surgesurfer")
         )
-        or (
-            pokemon.status == constants.Status.PARALYZED
-            and pokemon.ability is None
-            and "quickfeet"
-            in [
-                normalize_name(a)
-                for a in pokedex[pokemon.name][constants.ABILITIES].values()
-            ]
-        )
+        or (pokemon.status is not None and _could_have_ability(pokemon, "quickfeet"))
+        or _simple_can_modify_speed(battle, pokemon)
+    )
+
+
+def _simple_can_modify_speed(battle, pokemon):
+    return (
+        battle.gen.simple_doubles_effective_stages
+        and pokemon.boosts[constants.SPEED] != 0
+        and _could_have_ability(pokemon, "simple")
     )
 
 
@@ -303,6 +277,7 @@ def check_speed_ranges(battle, messages: list[Message]):
             - the opponent COULD have prankster and it used a status move
             - Grassy Glide is used when Grassy Terrain is up
             - neutralizing gas is active
+            - the slower pokemon COULD have mycelium might and used a status move
     """
     if _turn_order_is_unreliable(battle, messages):
         return
@@ -358,47 +333,37 @@ def check_speed_ranges(battle, messages: list[Message]):
                 battle, battle.user.active, moves[0][1][constants.ID]
             )
         )
+        or could_move_last_in_priority_bracket(
+            battle.opponent.active if bot_went_first else battle.user.active,
+            moves[1][1][constants.ID],
+        )
+        or _simple_can_modify_speed(battle, battle.user.active)
     ):
         return
 
-    speed_threshold = int(
-        boost_multiplier_lookup[battle.user.active.boosts[constants.SPEED]]
-        * battle.user.active.stats[constants.SPEED]
-        / boost_multiplier_lookup[battle.opponent.active.boosts[constants.SPEED]]
-    )
+    bot_speed = battle.get_effective_speed(battle.user)
 
-    if "protosynthesisspe" in battle.opponent.active.volatile_statuses:
-        speed_threshold = int(speed_threshold / 1.5)
-
-    if constants.SLOW_START in battle.opponent.active.volatile_statuses:
-        speed_threshold = int(speed_threshold * 2)
-
+    opponent = battle.opponent.active
+    opponent_multiplier = boost_multiplier_lookup[opponent.boosts[constants.SPEED]]
+    if any(
+        v in opponent.volatile_statuses for v in ("protosynthesisspe", "quarkdrivespe")
+    ):
+        opponent_multiplier *= 1.5
+    if constants.SLOW_START in opponent.volatile_statuses:
+        opponent_multiplier /= 2
     if battle.opponent.side_conditions[constants.TAILWIND]:
-        speed_threshold = int(speed_threshold / 2)
-
-    if battle.user.side_conditions[constants.TAILWIND]:
-        speed_threshold = int(speed_threshold * 2)
-
-    if battle.opponent.active.status == constants.Status.PARALYZED:
-        speed_threshold = int(speed_threshold * battle.gen.paralysis_speed_divisor)
-
-    if battle.user.active.status == constants.Status.PARALYZED:
-        speed_threshold = int(speed_threshold / battle.gen.paralysis_speed_divisor)
-
-    if battle.user.active.item == "choicescarf":
-        speed_threshold = int(speed_threshold * 1.5)
-
-    if "protosynthesisspe" in battle.user.active.volatile_statuses:
-        speed_threshold = int(speed_threshold * 1.5)
-
-    if constants.SLOW_START in battle.user.active.volatile_statuses:
-        speed_threshold = int(speed_threshold / 2)
+        opponent_multiplier *= 2
+    if opponent.status == constants.Status.PARALYZED:
+        opponent_multiplier /= battle.gen.paralysis_speed_divisor
 
     # we want to swap which attribute gets updated in trickroom because the slower pokemon goes first
     if battle.trick_room:
         bot_went_first = not bot_went_first
 
     if bot_went_first:
+        # effective speeds are rounded down, so this is the highest speed whose effective speed
+        # is not above the bot's
+        speed_threshold = ceil((bot_speed + 1) / opponent_multiplier - 1e-6) - 1
         opponent_max_speed = min(
             battle.opponent.active.speed_range.max, speed_threshold
         )
@@ -412,6 +377,7 @@ def check_speed_ranges(battle, messages: list[Message]):
         )
 
     else:
+        speed_threshold = int(bot_speed / opponent_multiplier + 1e-6)
         opponent_min_speed = max(
             battle.opponent.active.speed_range.min, speed_threshold
         )
@@ -517,6 +483,7 @@ def check_choicescarf(battle, messages: list[Message]):
         or can_have_priority_modified(
             battle, battle.user.active, moves[1][1][constants.ID]
         )
+        or _simple_can_modify_speed(battle, battle.user.active)
         or (
             battle_copy.user.active.ability == "unburden"
             and battle_copy.user.active.item is None

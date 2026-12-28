@@ -365,7 +365,8 @@ class PokemonSet:
             nature=self.nature,
         )
         speed = stats[constants.SPEED]
-        if self.item == "choicescarf":
+        # the range is for its speed without the scarf once the scarf is gone
+        if self.item == "choicescarf" and pkmn.removed_item != "choicescarf":
             speed = int(speed * 1.5)
 
         return pkmn.speed_range.min <= speed <= pkmn.speed_range.max

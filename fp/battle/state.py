@@ -150,12 +150,12 @@ class Battle:
         boosted_speed = battler.active.calculate_boosted_stats()[constants.SPEED]
 
         if (
-            self.weather == constants.Weather.SUN
+            self.weather in constants.SUNNY_WEATHERS
             and battler.active.ability == "chlorophyll"
         ):
             boosted_speed *= 2
         elif (
-            self.weather == constants.Weather.RAIN
+            self.weather in constants.RAINY_WEATHERS
             and battler.active.ability == "swiftswim"
         ):
             boosted_speed *= 2
@@ -176,7 +176,12 @@ class Battle:
         ):
             boosted_speed *= 2
 
-        if battler.active.ability == "unburden" and not battler.active.item:
+        # the volatile is needed because switching out ends the boost
+        if (
+            battler.active.ability == "unburden"
+            and "unburden" in battler.active.volatile_statuses
+            and not battler.active.item
+        ):
             boosted_speed *= 2
         elif (
             battler.active.ability == "quickfeet" and battler.active.status is not None
@@ -722,13 +727,28 @@ class Pokemon:
         new_pokemon = Pokemon.from_switch_string(new_forme_switch_string)
         self.name = new_pokemon.name
         self.hp = int(current_hp_percentage * self.max_hp)
-        self.base_stats = new_pokemon.base_stats
+        self.set_base_stats(new_pokemon.base_stats)
         self.stats = calculate_stats(
             self.base_stats, self.level, nature=self.nature, evs=self.evs
         )
         self.ability = new_pokemon.ability
         self.types = new_pokemon.types
         self.forme_changed = True
+
+    def set_base_stats(self, base_stats):
+        # what is known about the speed of one forme says nothing about another
+        if base_stats[constants.SPEED] != self.base_stats[constants.SPEED]:
+            self.speed_range = StatRange(min=0, max=float("inf"))
+        self.base_stats = base_stats
+
+    def on_choice_scarf_lost(self):
+        # both sides of a trade can mention the same scarf
+        if self.removed_item == "choicescarf":
+            return
+        # the minimum was set while an unknown choice scarf may have been boosting its speed
+        self.speed_range = StatRange(
+            min=int(self.speed_range.min / 1.5), max=self.speed_range.max
+        )
 
     def is_alive(self):
         return self.hp > 0

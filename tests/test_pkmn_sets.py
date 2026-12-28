@@ -9,7 +9,7 @@ from fp.data.sets import (
     PokemonMoveset,
     RandomBattleTeamDatasets,
 )
-from fp.battle.state import Pokemon, Move
+from fp.battle.state import Pokemon, Move, StatRange
 from fp.format_spec import FormatSpec
 
 
@@ -338,3 +338,30 @@ class TestPredictSet:
 
         sets_after_removed_item = team_datasets.get_all_remaining_sets(pkmn)
         assert 0 != len(sets_after_removed_item)
+
+
+class TestSpeedCheckWithChoiceScarf:
+    @pytest.fixture
+    def scarf_set(self):
+        return PokemonSet(
+            ability="intimidate",
+            item="choicescarf",
+            nature="serious",
+            evs=(85,) * 6,
+            count=1,
+        )
+
+    def test_scarf_counts_while_it_could_be_held(self, scarf_set):
+        pkmn = Pokemon("garchomp", 100)
+        speed = pkmn.stats["speed"]
+        pkmn.speed_range = StatRange(speed + 1, float("inf"))
+        assert scarf_set.speed_check(pkmn)
+
+    def test_scarf_does_not_count_once_it_is_gone(self, scarf_set):
+        pkmn = Pokemon("garchomp", 100)
+        speed = pkmn.stats["speed"]
+        pkmn.removed_item = "choicescarf"
+        pkmn.speed_range = StatRange(0, speed)
+        assert scarf_set.speed_check(pkmn)
+        pkmn.speed_range = StatRange(speed + 1, float("inf"))
+        assert not scarf_set.speed_check(pkmn)
