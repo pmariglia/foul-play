@@ -2325,6 +2325,32 @@ class TestMove:
         m = self.battle.opponent.active.get_move(move_name)
         assert pp_used == m.max_pp - m.current_pp
 
+    @pytest.mark.parametrize("ability, pp_used", [(None, 1), ("pressure", 2)])
+    @pytest.mark.parametrize(
+        "messages",
+        [
+            [
+                "|move|p2a: Caterpie|Outrage|p1a: Pikachu",
+                "|move|p2a: Caterpie|Outrage|p1a: Pikachu|[from] lockedmove",
+                "|move|p2a: Caterpie|Outrage|p1a: Pikachu|[from] lockedmove|[miss]",
+            ],
+            [
+                "|move|p2a: Caterpie|Solar Beam||[still]",
+                "|move|p2a: Caterpie|Solar Beam|p1a: Pikachu|[from] lockedmove",
+            ],
+        ],
+    )
+    def test_locked_move_only_uses_pp_on_the_first_turn(
+        self, messages, ability, pp_used
+    ):
+        self.battle.user.active.ability = ability
+        for message in messages:
+            split_msg = message.split("|")
+            move(self.battle, parse_as(protocol_messages.Move, split_msg))
+
+        (m,) = self.battle.opponent.active.moves
+        assert pp_used == m.max_pp - m.current_pp
+
     def test_pressure_does_not_make_the_pp_negative(self):
         self.battle.user.active.ability = "pressure"
         self.battle.opponent.active.add_move("stringshot").current_pp = 1

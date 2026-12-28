@@ -939,7 +939,13 @@ def move(battle, msg: Move):
     else:
         logger.info("{} already has the move {}".format(pkmn.name, move_name))
 
-    if used_move is not None and move_object is not None:
+    # a move that locks the pokemon into it only uses pp on the turn that it was selected
+    # e.g. outrage, or the second turn of solar beam
+    if (
+        used_move is not None
+        and move_object is not None
+        and not kwargs.is_from(constants.LOCKED_MOVE)
+    ):
         move_object.current_pp -= 1
         if _pressure_applies(pkmn, opposing_pkmn, move_name):
             logger.info("{}'s {} is affected by pressure".format(pkmn.name, move_name))
