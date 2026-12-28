@@ -367,3 +367,19 @@ class TestStateChecker:
         # artifacts from before states were recorded
         StateChecker("p1", {}, observer).check(battle)
         assert self.counts(observer) == {}
+
+
+@pytest.mark.parametrize(
+    "who, ability, is_mismatch",
+    [
+        ("user", "sturdy", True),
+        ("opponent", "unburden", True),
+        ("opponent", "sturdy", False),
+        ("opponent", None, False),
+    ],
+)
+def test_unburden_without_the_ability(battle, ps, who, ability, is_mismatch):
+    active = getattr(battle, who).active
+    active.volatile_statuses.append("unburden")
+    active.ability = ability
+    assert is_mismatch == ("{} volatile unburden".format(who) in keys(battle, ps))

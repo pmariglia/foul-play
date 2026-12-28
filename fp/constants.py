@@ -173,6 +173,7 @@ LEECH_SEED = "leechseed"
 SUBSTITUTE = "substitute"
 GASTRO_ACID = "gastroacid"
 TRAPPED = "trapped"
+DESTINY_BOND = "destinybond"
 NO_RETREAT = "noretreat"
 CRIT_VOLATILES = ("focusenergy", "dragoncheer", "laserfocus")
 TAUNT = "taunt"

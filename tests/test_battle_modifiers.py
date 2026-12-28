@@ -12,6 +12,7 @@ from fp.modes.base import _switch_active_with_zoroark_from_reserves
 from fp.modes.battle_factory import BattleFactoryMode
 from fp.modes.random_battle import RandomBattleMode
 from fp.modes.standard_battle import StandardBattleMode
+from fp.data import pokedex
 from fp.data.sets import (
     BattleFactoryTeamDatasets,
     PredictedPokemonSet,
@@ -389,7 +390,8 @@ class TestSwitchOrDrag:
             assert item in self.battle.opponent.active.impossible_items
 
     def test_cramorantgulping_reverts_to_cramorant_in_switchout(self):
-        self.battle.opponent.active.name = "cramorantgulping"
+        self.battle.opponent.active = Pokemon("cramorant", 100)
+        self.battle.opponent.active.forme_change("Cramorant-Gulping", permanent=False)
         split_msg = ["", "switch", "p2a: caterpie", "Caterpie, L100, M", "100/100"]
         switch_or_drag(self.battle, parse_as(protocol_messages.Switch, split_msg))
 
@@ -10883,3 +10885,338 @@ class TestTrapped:
             self.MEAN_LOOK, self.USER_BATON_PASSES
         )
         assert "weedle" == self.battle.user.active.name
+
+
+class TestDestinyBond:
+    @pytest.fixture(autouse=True)
+    def _setup(self):
+        self.battle = Battle(None)
+        self.battle.generation = "gen5"
+        self.battle.mode = StandardBattleMode()
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.battle.user.active = Pokemon("weedle", 100)
+        self.battle.user.last_selected_move = LastUsedMove("weedle", "tackle", 0)
+        self.battle.opponent.active = Pokemon("qwilfish", 100)
+        self.battle.opponent.active.volatile_statuses = ["destinybond"]
+
+    @pytest.mark.parametrize(
+        "messages, expected",
+        [
+            (["|cant|p2a: Qwilfish|flinch"], False),
+            (["|cant|p2a: Qwilfish|par"], False),
+            (
+                [
+                    "|-activate|p2a: Qwilfish|confusion",
+                    "|-damage|p2a: Qwilfish|90/100|[from] confusion",
+                ],
+                False,
+            ),
+            (
+                [
+                    "|move|p2a: Qwilfish|Destiny Bond|p2a: Qwilfish",
+                    "|-singlemove|p2a: Qwilfish|Destiny Bond",
+                ],
+                True,
+            ),
+            # it lasts until its user moves again
+            (["|cant|p1a: Weedle|par"], True),
+            (["|-damage|p2a: Qwilfish|90/100|[from] psn"], True),
+        ],
+    )
+    def test_destiny_bond_ends_when_its_user_tries_to_move(self, messages, expected):
+        self.battle.msg_list = messages
+        process_battle_updates(self.battle)
+        assert expected == (
+            "destinybond" in self.battle.opponent.active.volatile_statuses
+        )
+
+
+class TestTemporaryFormes:
+    BLADE = (
+        "|-formechange|p2a: Aegislash|Aegislash-Blade||[from] ability: Stance Change"
+    )
+    SHIELD = "|-formechange|p2a: Aegislash|Aegislash||[from] ability: Stance Change"
+    SWITCH_OUT = "|switch|p2a: Caterpie|Caterpie, L100|100/100"
+
+    @pytest.fixture(autouse=True)
+    def _setup(self):
+        self.battle = Battle(None)
+        self.battle.generation = "gen9"
+        self.battle.mode = StandardBattleMode()
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.battle.user.active = Pokemon("weedle", 100)
+        self.battle.user.last_selected_move = LastUsedMove("weedle", "tackle", 0)
+        self.battle.opponent.active = Pokemon("aegislash", 100)
+        self.battle.opponent.reserve = [Pokemon("caterpie", 100)]
+
+    def process(self, *messages):
+        self.battle.msg_list = list(messages)
+        process_battle_updates(self.battle)
+
+    @pytest.mark.parametrize("messages", [[BLADE], [BLADE, SHIELD, BLADE]])
+    def test_reverts_when_switching_out(self, messages):
+        pkmn = self.battle.opponent.active
+        pkmn.ability = "stancechange"
+        stats = dict(pkmn.stats)
+        self.process(*messages)
+        assert "aegislashblade" == pkmn.name
+        assert stats != pkmn.stats
+
+        self.process(self.SWITCH_OUT)
+        assert pkmn in self.battle.opponent.reserve
+        assert "aegislash" == pkmn.name
+        assert pokedex["aegislash"][constants.BASESTATS] == pkmn.base_stats
+        assert stats == pkmn.stats
+        assert "stancechange" == pkmn.ability
+
+    def test_reverts_when_fainting(self):
+        pkmn = self.battle.opponent.active
+        self.process(self.BLADE, "|faint|p2a: Aegislash")
+        assert "aegislash" == pkmn.name
+
+    def test_types_revert(self):
+        pkmn = Pokemon("castform", 100)
+        self.battle.opponent.active = pkmn
+        self.process(
+            "|-formechange|p2a: Castform|Castform-Sunny|[msg]|[from] ability: Forecast"
+        )
+        assert ["fire"] == pkmn.types
+        self.process(self.SWITCH_OUT)
+        assert "castform" == pkmn.name
+        assert ["normal"] == pkmn.types
+
+    def test_permanent_forme_is_kept(self):
+        pkmn = Pokemon("palafin", 100)
+        self.battle.opponent.active = pkmn
+        self.process("|detailschange|p2a: Palafin|Palafin-Hero, L100, F")
+        self.process(self.SWITCH_OUT)
+        assert "palafinhero" == pkmn.name
+
+    def test_transformed_pokemon_reverts_to_itself(self):
+        pkmn = Pokemon("ditto", 100)
+        self.battle.opponent.active = pkmn
+        self.battle.user.active = Pokemon("aegislash", 100)
+        stats = dict(pkmn.stats)
+        self.process("|-transform|p2a: Ditto|p1a: Aegislash")
+        self.process(self.BLADE.replace("p2a: Aegislash", "p2a: Ditto"))
+        self.process(self.SWITCH_OUT)
+        assert "ditto" == pkmn.name
+        assert ["normal"] == pkmn.types
+        assert stats == {k: pkmn.stats[k] for k in stats}
+
+
+class TestAbilityAfterMegaEvolution:
+    TRACE = "|-ability|p2a: {0}|Moxie|Trace|[from] ability: Trace|[of] p1a: Gyarados"
+    SWITCH_OUT = "|switch|p2a: Caterpie|Caterpie, L100|100/100"
+
+    @pytest.fixture(autouse=True)
+    def _setup(self):
+        self.battle = Battle(None)
+        self.battle.generation = "gen7"
+        self.battle.mode = StandardBattleMode()
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.battle.user.active = Pokemon("gyarados", 100)
+        self.battle.user.last_selected_move = LastUsedMove("gyarados", "tackle", 0)
+        self.battle.opponent.reserve = [Pokemon("caterpie", 100)]
+
+    def ability_after(self, name, *messages):
+        pkmn = Pokemon(name, 100)
+        self.battle.opponent.active = pkmn
+        self.battle.msg_list = [m.format(name.capitalize()) for m in messages]
+        process_battle_updates(self.battle)
+        return pkmn.ability
+
+    def test_mega_ability_is_kept_after_switching_out(self):
+        assert "pixilate" == self.ability_after(
+            "gardevoir",
+            self.TRACE,
+            "|detailschange|p2a: Gardevoir|Gardevoir-Mega, L100, F",
+            "|-mega|p2a: Gardevoir|Gardevoir|Gardevoirite",
+            self.SWITCH_OUT,
+        )
+
+    def test_ability_traced_by_the_mega_is_lost_when_switching_out(self):
+        assert "trace" == self.ability_after(
+            "alakazam",
+            "|detailschange|p2a: Alakazam|Alakazam-Mega, L100, F",
+            "|-mega|p2a: Alakazam|Alakazam|Alakazite",
+            self.TRACE,
+            self.SWITCH_OUT,
+        )
+
+    def test_traced_ability_is_lost_when_switching_out_without_mega_evolving(self):
+        assert "trace" == self.ability_after("gardevoir", self.TRACE, self.SWITCH_OUT)
+
+
+class TestHeavyDutyBootsWhenAnotherPokemonSwitchesIn:
+    ROCKS = "|-damage|p2a: {}|88/100|[from] Stealth Rock"
+    SPIKES = "|-damage|p2a: {}|88/100|[from] Spikes"
+    TOXIC_SPIKES = "|-status|p2a: {}|psn"
+
+    @pytest.mark.parametrize(
+        "hazard, damage",
+        [
+            (constants.STEALTH_ROCK, ROCKS),
+            (constants.SPIKES, SPIKES),
+            (constants.TOXIC_SPIKES, TOXIC_SPIKES),
+        ],
+    )
+    @pytest.mark.parametrize("first_is_hurt", [True, False])
+    def test_hazards_are_only_checked_for_the_pokemon_that_switched_in(
+        self, hazard, damage, first_is_hurt
+    ):
+        battle = Battle(None)
+        battle.generation = "gen9"
+        battle.mode = StandardBattleMode()
+        battle.user.name = "p1"
+        battle.opponent.name = "p2"
+        battle.user.active = Pokemon("mudsdale", 100)
+        battle.user.last_selected_move = LastUsedMove("mudsdale", "roar", 0)
+        battle.opponent.active = Pokemon("caterpie", 100)
+        rattata = Pokemon("rattata", 100)
+        battle.opponent.reserve = [rattata, Pokemon("sentret", 100)]
+        battle.opponent.side_conditions[hazard] = 1
+
+        battle.msg_list = [
+            "|switch|p2a: Rattata|Rattata, L100, F|100/100",
+            *([damage.format("Rattata")] if first_is_hurt else []),
+            "|move|p1a: Mudsdale|Roar|p2a: Rattata",
+            "|drag|p2a: Sentret|Sentret, L100, F|100/100",
+            damage.format("Sentret"),
+        ]
+        process_battle_updates(battle)
+
+        assert first_is_hurt == (constants.HEAVY_DUTY_BOOTS in rattata.impossible_items)
+        assert (not first_is_hurt) == (rattata.item == constants.HEAVY_DUTY_BOOTS)
+
+
+class TestUnburden:
+    @pytest.mark.parametrize(
+        "name, ability, expected",
+        [
+            ("hawlucha", "unburden", True),
+            ("hawlucha", None, True),
+            ("hawlucha", "moldbreaker", False),
+            # not one of its species' abilities, e.g. after transforming
+            ("ditto", "unburden", True),
+            ("ditto", None, False),
+        ],
+    )
+    @pytest.mark.parametrize("side", ["user", "opponent"])
+    def test_only_added_if_the_ability_could_be_unburden(
+        self, side, name, ability, expected
+    ):
+        battle = Battle(None)
+        battle.generation = "gen9"
+        battle.user.name = "p1"
+        battle.opponent.name = "p2"
+        pkmn = Pokemon(name, 100)
+        pkmn.ability = ability
+        getattr(battle, side).active = pkmn
+
+        msg = "|-enditem|{}a: {}|Heavy-Duty Boots|[from] move: Knock Off".format(
+            getattr(battle, side).name, name.capitalize()
+        )
+        remove_item(battle, parse_as(protocol_messages.EndItem, msg.split("|")))
+        assert expected == ("unburden" in pkmn.volatile_statuses)
+
+
+class TestHpAfterSwitchingOutWithRegenerator:
+    @pytest.fixture(autouse=True)
+    def _setup(self):
+        self.battle = Battle(None)
+        self.battle.generation = "gen6"
+        self.battle.mode = StandardBattleMode()
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.battle.user.active = Pokemon("tangrowth", 100)
+        self.battle.user.last_selected_move = LastUsedMove("tangrowth", "tackle", 0)
+        self.battle.opponent.reserve = [Pokemon("caterpie", 100)]
+
+    def heals(self, name, ability, *messages):
+        pkmn = Pokemon(name, 100)
+        pkmn.ability = ability
+        pkmn.max_hp = 300
+        pkmn.hp = 100
+        self.battle.opponent.active = pkmn
+        self.battle.msg_list = [
+            *messages,
+            "|switch|p2a: Caterpie|Caterpie, L100|100/100",
+        ]
+        process_battle_updates(self.battle)
+        assert pkmn.hp in (100, 200)
+        return pkmn.hp == 200
+
+    def test_own_regenerator(self):
+        assert self.heals("tangrowth", "regenerator")
+
+    def test_traced_regenerator(self):
+        assert self.heals(
+            "porygon2",
+            None,
+            "|-ability|p2a: Porygon2|Regenerator|Trace|[from] ability: Trace|[of] p1a: Tangrowth",
+        )
+
+    def test_regenerator_replaced_by_mummy(self):
+        assert not self.heals(
+            "hooh",
+            "regenerator",
+            "|-activate|p1a: Tangrowth|ability: Mummy|p2a: Ho-Oh|[ability] Regenerator",
+        )
+
+    def test_regenerator_copied_by_transform(self):
+        self.battle.user.active.ability = "regenerator"
+        assert self.heals("ditto", None, "|-transform|p2a: Ditto|p1a: Tangrowth")
+
+    def test_suppressed_by_gastro_acid(self):
+        assert not self.heals("tangrowth", "regenerator", "|-endability|p2a: Tangrowth")
+
+    @pytest.mark.parametrize("gas_hp, expected", [(100, False), (0, True)])
+    def test_suppressed_by_neutralizing_gas(self, gas_hp, expected):
+        self.battle.user.active = Pokemon("weezing", 100)
+        self.battle.user.active.ability = "neutralizinggas"
+        self.battle.user.active.hp = gas_hp
+        assert expected == self.heals("tangrowth", "regenerator")
+
+
+def test_forme_change_keeps_the_exact_hp():
+    pkmn = Pokemon("mewtwo", 69)
+    pkmn.max_hp = 261
+    for hp in range(262):
+        pkmn.hp = hp
+        pkmn.forme_change("Mewtwo-Mega-X")
+        assert hp == pkmn.hp
+
+
+class TestIntimidateNotRevealedOnSwitchIn:
+    @pytest.mark.parametrize(
+        "messages, ruled_out",
+        [
+            ([], True),
+            (["|-damage|p1a: Weedle|0 fnt", "|faint|p1a: Weedle"], False),
+        ],
+    )
+    def test_needs_a_pokemon_to_intimidate(self, messages, ruled_out):
+        battle = Battle(None)
+        battle.generation = "gen9"
+        battle.mode = StandardBattleMode()
+        battle.user.name = "p1"
+        battle.opponent.name = "p2"
+        battle.user.active = Pokemon("weedle", 100)
+        battle.user.last_selected_move = LastUsedMove("weedle", "tackle", 0)
+        battle.opponent.active = Pokemon("caterpie", 100)
+        battle.opponent.reserve = [Pokemon("arbok", 100)]
+        battle.msg_list = [
+            "|move|p2a: Caterpie|U-turn|p1a: Weedle",
+            *messages,
+            "|switch|p2a: Arbok|Arbok, L100, M|100/100|[from] U-turn",
+        ]
+        process_battle_updates(battle)
+        arbok = battle.opponent.active
+        assert "arbok" == arbok.name
+        assert ruled_out == ("intimidate" in arbok.impossible_abilities)
+        # the other abilities do not depend on it
+        assert "pressure" in arbok.impossible_abilities

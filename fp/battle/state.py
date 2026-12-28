@@ -737,6 +737,8 @@ class Pokemon:
         self.terastallized = False
         self.tera_type = None
         self.forme_changed = False
+        # the attributes of the forme that a temporary forme (e.g. aegislash-blade) reverts to
+        self.before_temporary_forme = None
         self.original_ability = None
         self.fainted = False
         self.reviving = False
@@ -793,19 +795,43 @@ class Pokemon:
         else:
             return pkmn_type in self.types
 
-    def forme_change(self, new_forme_switch_string):
-        current_hp_percentage = self.hp / self.max_hp
+    def forme_change(self, new_forme_switch_string, permanent=True):
+        if permanent:
+            self.before_temporary_forme = None
+        elif self.before_temporary_forme is None:
+            self.before_temporary_forme = {
+                "name": self.name,
+                "base_stats": self.base_stats,
+                "stats": self.stats,
+                "types": self.types,
+            }
 
         new_pokemon = Pokemon.from_switch_string(new_forme_switch_string)
         self.name = new_pokemon.name
-        self.hp = int(current_hp_percentage * self.max_hp)
         self.set_base_stats(new_pokemon.base_stats)
         self.stats = calculate_stats(
             self.base_stats, self.level, nature=self.nature, evs=self.evs
         )
-        self.ability = new_pokemon.ability
+        # only a permanent forme change comes with another ability. It replaces the pokemon's own
+        # ability too, so an earlier one (e.g. trace) does not come back when it switches out
+        if permanent:
+            self.ability = new_pokemon.ability
+            self.original_ability = None
         self.types = new_pokemon.types
         self.forme_changed = True
+
+    def revert_temporary_forme(self):
+        """To be called when the pokemon leaves the field"""
+        before = self.before_temporary_forme
+        if before is None:
+            return
+
+        logger.info("{} reverts to {}".format(self.name, before["name"]))
+        self.before_temporary_forme = None
+        self.name = before["name"]
+        self.set_base_stats(before["base_stats"])
+        self.stats = before["stats"]
+        self.types = before["types"]
 
     def set_base_stats(self, base_stats):
         # what is known about the speed of one forme says nothing about another

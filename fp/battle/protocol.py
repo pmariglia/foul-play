@@ -80,6 +80,7 @@ from fp.battle.inference import get_damage_dealt
 from fp.battle.inference import get_used_move_id
 from fp.battle.inference import update_dataset_possibilities
 from fp.battle.inference import check_heavydutyboots
+from fp.battle.inference import could_have_ability
 
 
 logger = logging.getLogger(__name__)
@@ -112,6 +113,13 @@ SIDE_CONDITION_DEFAULT_DURATION = {
 
 def remove_volatile(pkmn, volatile):
     pkmn.volatile_statuses = [vs for vs in pkmn.volatile_statuses if vs != volatile]
+
+
+def remove_destiny_bond(pkmn):
+    """Destiny bond ends when its user next tries to move, even if something stops it"""
+    if constants.DESTINY_BOND in pkmn.volatile_statuses:
+        logger.info("Removing destinybond from {}".format(pkmn.name))
+        remove_volatile(pkmn, constants.DESTINY_BOND)
 
 
 def remove_locked_move(pkmn):
@@ -223,6 +231,22 @@ def switch_or_drag(battle, msg: Switch):
     baton_passed_boosts = None
     switch_keep_volatiles = []
     if side.active is not None:
+        # the ability it has right now counts, not the one it gets back by leaving:
+        # e.g. regenerator can be traced, or replaced by mummy
+        heals_with_regenerator = (
+            battle.gen.regenerator_heals_on_switch_out
+            and side.active.hp > 0
+            and not side.active.fainted
+            and side.active.ability == "regenerator"
+            and constants.GASTRO_ACID not in side.active.volatile_statuses
+            and (
+                other_side.active is None
+                or other_side.active.hp <= 0
+                or other_side.active.ability != "neutralizinggas"
+            )
+        )
+        side.active.revert_temporary_forme()
+
         # set the pkmn's types back to their original value if the types were changed
         # if the pkmn is terastallized, this does not happen
         if constants.TYPECHANGE in side.active.volatile_statuses:
@@ -358,12 +382,7 @@ def switch_or_drag(battle, msg: Switch):
         side.used_protect_this_turn = False
 
         # if the side is alive and has regenerator, give it back 1/3 of it's maxhp
-        if (
-            battle.gen.regenerator_heals_on_switch_out
-            and side.active.hp > 0
-            and not side.active.fainted
-            and side.active.ability == "regenerator"
-        ):
+        if heals_with_regenerator:
             health_healed = int(side.active.max_hp / 3)
             side.active.hp = min(side.active.hp + health_healed, side.active.max_hp)
             logger.info(
@@ -371,12 +390,6 @@ def switch_or_drag(battle, msg: Switch):
                     side.active.name, side.active.hp, side.active.max_hp
                 )
             )
-
-        if side.active.name in ["cramorantgulping", "cramorantgorging"]:
-            logger.info(
-                "Resetting {} to 'cramorant' on switch out".format(side.active.name)
-            )
-            side.active.name = "cramorant"
 
     if side_name == "user" and user_just_switched_into_zoroark(battle, msg.is_drag):
         logger.info(
@@ -480,6 +493,12 @@ def switch_or_drag(battle, msg: Switch):
     for ability in ABILITIES_REVEALED_ON_SWITCH_IN:
         if not battle.gen.pressure_revealed_on_switch_in and ability == "pressure":
             # gen3 pressure is not revealed on switch-in
+            continue
+
+        if ability == "intimidate" and (
+            other_side.active is None or other_side.active.hp <= 0
+        ):
+            # not announced without a pokemon to intimidate, e.g. after u-turn knocked it out
             continue
 
         if (
@@ -682,6 +701,9 @@ def _heal_or_damage(battle, msg: Heal | Damage):
         logger.info("Setting {}'s item to: {}".format(pkmn.name, item))
         pkmn.item = item
 
+    if kwargs.is_from(constants.CONFUSION):
+        remove_destiny_bond(pkmn)
+
     # gen 1 if you are trapping the opponent and hit yourself in confusion, the opponent is released
     if (
         battle.gen.partial_trapping_mechanics
@@ -702,6 +724,7 @@ def _heal_or_damage(battle, msg: Heal | Damage):
 def faint(battle, msg: Faint):
     side = battle.side(msg.pokemon.side)
     side.active.hp = 0
+    side.active.revert_temporary_forme()
     release_trapped_pokemon(battle.other_side(side).active)
 
 
@@ -907,9 +930,7 @@ def move(battle, msg: Move):
             pkmn.ability = ability
         return
 
-    if "destinybond" in pkmn.volatile_statuses:
-        logger.info("Removing destinybond from {}".format(pkmn.name))
-        remove_volatile(pkmn, "destinybond")
+    remove_destiny_bond(pkmn)
 
     # glaive rush's drawback ends silently when the pokemon next tries to move
     if constants.GLAIVE_RUSH in pkmn.volatile_statuses:
@@ -1804,10 +1825,10 @@ def _remove_active_item(side, item):
         logger.info("Setting {}'s removed item to {}".format(side.active.name, item))
         side.active.removed_item = item
 
-    if "unburden" not in side.active.volatile_statuses and "unburden" in [
-        normalize_name(a)
-        for a in pokedex[side.active.name][constants.ABILITIES].values()
-    ]:
+    # kept while the ability is unknown because it matters if the ability turns out to be unburden
+    if "unburden" not in side.active.volatile_statuses and could_have_ability(
+        side.active, "unburden"
+    ):
         logger.info("Adding unburden volatile to {}".format(side.active.name))
         side.active.volatile_statuses.append("unburden")
 
@@ -1959,7 +1980,7 @@ def form_change(battle, msg: FormeChange):
     side = battle.side(msg.pokemon.side)
 
     logger.info("Form Change: {} -> {}".format(side.active.name, msg.details.species))
-    side.active.forme_change(msg.details.species)
+    side.active.forme_change(msg.details.species, permanent=msg.permanent)
     if side is battle.user:
         side.re_initialize_active_pokemon_from_request(battle.request)
 
@@ -2118,6 +2139,8 @@ def cant(battle, msg: Cant):
 
     # a dance copied by dancer can be stopped too, e.g. by sleep
     side.dancer_activated = False
+
+    remove_destiny_bond(side.active)
 
     # glaive rush's drawback ends before anything that stops the pokemon from moving
     if constants.GLAIVE_RUSH in side.active.volatile_statuses:

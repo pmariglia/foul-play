@@ -115,7 +115,7 @@ def _could_ever_have_ability(pokemon, ability: str) -> bool:
     ]
 
 
-def _could_have_ability(pokemon, ability: str) -> bool:
+def could_have_ability(pokemon, ability: str) -> bool:
     if pokemon.ability is not None:
         return pokemon.ability == ability
     return _could_ever_have_ability(pokemon, ability)
@@ -183,25 +183,25 @@ def can_have_speed_modified(battle, pokemon):
         (pokemon.item is None and _could_ever_have_ability(pokemon, "unburden"))
         or (
             battle.weather in constants.RAINY_WEATHERS
-            and _could_have_ability(pokemon, "swiftswim")
+            and could_have_ability(pokemon, "swiftswim")
         )
         or (
             battle.weather in constants.SUNNY_WEATHERS
-            and _could_have_ability(pokemon, "chlorophyll")
+            and could_have_ability(pokemon, "chlorophyll")
         )
         or (
             battle.weather == constants.Weather.SAND
-            and _could_have_ability(pokemon, "sandrush")
+            and could_have_ability(pokemon, "sandrush")
         )
         or (
             battle.weather in constants.HAIL_OR_SNOW
-            and _could_have_ability(pokemon, "slushrush")
+            and could_have_ability(pokemon, "slushrush")
         )
         or (
             battle.field == constants.Terrain.ELECTRIC
-            and _could_have_ability(pokemon, "surgesurfer")
+            and could_have_ability(pokemon, "surgesurfer")
         )
-        or (pokemon.status is not None and _could_have_ability(pokemon, "quickfeet"))
+        or (pokemon.status is not None and could_have_ability(pokemon, "quickfeet"))
         or _simple_can_modify_speed(battle, pokemon)
     )
 
@@ -210,7 +210,7 @@ def _simple_can_modify_speed(battle, pokemon):
     return (
         battle.gen.simple_doubles_effective_stages
         and pokemon.boosts[constants.SPEED] != 0
-        and _could_have_ability(pokemon, "simple")
+        and could_have_ability(pokemon, "simple")
     )
 
 
@@ -874,6 +874,12 @@ def update_dataset_possibilities(
 
 def check_heavydutyboots(battle, messages: list[Message]):
     side_to_check = battle.opponent
+
+    # the hazards may affect another pokemon later in the turn, e.g. one that roar drags in
+    for i, msg in enumerate(messages):
+        if isinstance(msg, Switch) and msg.pokemon.side == side_to_check.name:
+            messages = messages[:i]
+            break
 
     if (
         not battle.gen.heavy_duty_boots_exists

@@ -230,6 +230,9 @@ def _compare_side(
         # the end of a locked move is only shown by the confusion it causes, so it cannot be
         # seen on a pokemon that is confused already
         volatiles.discard(constants.LOCKED_MOVE)
+    if who == "opponent" and active.ability != "unburden":
+        # added in case the unknown ability is unburden, it does nothing with another ability
+        volatiles -= {"unburden"} - ps_volatiles
     for name in sorted(volatiles ^ ps_volatiles):
         yield from compare(
             "volatile {}".format(name), name in volatiles, name in ps_volatiles
