@@ -2632,24 +2632,6 @@ class TestMove:
 
         assert not self.battle.opponent.active.can_have_choice_item
 
-    def test_adds_normal_gem_to_impossible_items(self):
-        split_msg = ["", "move", "p2a: Clefable", "Tackle"]
-
-        move(self.battle, parse_as(protocol_messages.Move, split_msg))
-        assert "normalgem" in self.battle.opponent.active.impossible_items
-
-    def test_adds_flying_gem_to_impossible_items(self):
-        split_msg = ["", "move", "p2a: Clefable", "Acrobatics"]
-
-        move(self.battle, parse_as(protocol_messages.Move, split_msg))
-        assert "flyinggem" in self.battle.opponent.active.impossible_items
-
-    def test_does_not_add_gem_if_non_damaging_move(self):
-        split_msg = ["", "move", "p2a: Clefable", "Protect"]
-
-        move(self.battle, parse_as(protocol_messages.Move, split_msg))
-        assert "normalgem" not in self.battle.opponent.active.impossible_items
-
     def test_wish_sets_battler_wish(self):
         split_msg = ["", "move", "p1a: Clefable", "Wish", "p1a: Clefable"]
 
@@ -11420,6 +11402,136 @@ class TestFalseConclusions:
             "|move|p1a: Espeon|Psyshock|p2a: Heatran",
         )
         assert learns == (self.battle.opponent.active.speed_range.min > 0)
+
+
+class TestGemStickyBarbAndHealingWish:
+    @pytest.fixture(autouse=True)
+    def _setup(self):
+        self.battle = Battle(None)
+        self.battle.generation = "gen5"
+        self.battle.mode = StandardBattleMode()
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.battle.user.active = Pokemon("medicham", 100)
+        self.battle.user.last_selected_move = LastUsedMove("medicham", "tackle", 0)
+        self.battle.opponent.active = Pokemon("drifblim", 100)
+
+    def process(self, *messages):
+        self.battle.msg_list = list(messages)
+        process_battle_updates(self.battle)
+
+    HIT = "|-damage|p1a: Medicham|50/100"
+
+    @pytest.mark.parametrize(
+        "messages, gem, ruled_out",
+        [
+            (["|move|p2a: Drifblim|Tackle|p1a: Medicham", HIT], "normal", True),
+            (["|move|p2a: Drifblim|Acrobatics|p1a: Medicham", HIT], "flying", True),
+            (["|move|p2a: Drifblim|Acrobatics|p1a: Medicham", HIT], "normal", False),
+            (["|move|p2a: Drifblim|Protect|p2a: Drifblim"], "normal", False),
+            (
+                [
+                    "|move|p2a: Drifblim|Acrobatics|p1a: Medicham",
+                    "|-activate|p1a: Medicham|move: Substitute|[damage]",
+                ],
+                "flying",
+                True,
+            ),
+            (
+                [
+                    "|move|p2a: Drifblim|Acrobatics|p1: Medicham|[notarget]",
+                    "|-fail|p2a: Drifblim",
+                ],
+                "flying",
+                False,
+            ),
+            (
+                [
+                    "|move|p2a: Drifblim|Acrobatics|p1a: Medicham|[miss]",
+                    "|-miss|p2a: Drifblim|p1a: Medicham",
+                ],
+                "flying",
+                False,
+            ),
+            (
+                [
+                    "|move|p2a: Drifblim|Acrobatics|p1a: Medicham",
+                    "|-activate|p1a: Medicham|move: Protect",
+                ],
+                "flying",
+                False,
+            ),
+            (
+                [
+                    "|move|p2a: Drifblim|Fly||[still]",
+                    "|-prepare|p2a: Drifblim|Fly",
+                ],
+                "flying",
+                False,
+            ),
+            (
+                ["|move|p2a: Drifblim|Fly|p1a: Medicham|[from] lockedmove", HIT],
+                "flying",
+                True,
+            ),
+        ],
+    )
+    def test_gem(self, messages, gem, ruled_out):
+        self.process(*messages)
+        items = self.battle.opponent.active.impossible_items
+        assert ruled_out == (gem + "gem" in items)
+
+    @pytest.mark.parametrize("already_waiting", [0, 1])
+    def test_failed_healing_wish(self, already_waiting):
+        side_conditions = self.battle.opponent.side_conditions
+        side_conditions[constants.HEALING_WISH] = already_waiting
+        self.process(
+            "|move|p2a: Drifblim|Healing Wish||[still]",
+            "|-fail|p2a: Drifblim",
+        )
+        assert already_waiting == side_conditions[constants.HEALING_WISH]
+
+    def test_successful_healing_wish(self):
+        self.process(
+            "|move|p2a: Drifblim|Healing Wish|p2a: Drifblim",
+            "|faint|p2a: Drifblim",
+        )
+        assert 1 == self.battle.opponent.side_conditions[constants.HEALING_WISH]
+
+    @pytest.mark.parametrize(
+        "move_name, attacker_item, attacker_ability, result, moves",
+        [
+            ("U-turn", None, None, HIT, True),
+            ("Shadow Ball", None, None, HIT, False),
+            ("U-turn", "leftovers", None, HIT, False),
+            # it is not known whether it has an item, so it is not known where the barb is
+            ("U-turn", constants.UNKNOWN_ITEM, None, HIT, False),
+            ("U-turn", None, "longreach", HIT, False),
+            ("U-turn", None, None, "|-miss|p2a: Drifblim|p1a: Medicham", False),
+        ],
+    )
+    def test_sticky_barb_goes_to_the_opponent(
+        self, move_name, attacker_item, attacker_ability, result, moves
+    ):
+        bot, opponent = self.battle.user.active, self.battle.opponent.active
+        bot.item = "stickybarb"
+        opponent.item = attacker_item
+        opponent.ability = attacker_ability
+        self.process("|move|p2a: Drifblim|{}|p1a: Medicham".format(move_name), result)
+        assert (None if moves else "stickybarb") == bot.item
+        assert ("stickybarb" if moves else attacker_item) == opponent.item
+
+    def test_sticky_barb_goes_to_the_bot(self):
+        bot, opponent = self.battle.user.active, self.battle.opponent.active
+        bot.item = None
+        opponent.item = "stickybarb"
+        self.process(
+            "|move|p1a: Medicham|Tackle|p2a: Drifblim",
+            "|-damage|p2a: Drifblim|50/100",
+        )
+        assert "stickybarb" == bot.item
+        assert opponent.item is None
+        assert "stickybarb" == opponent.removed_item
 
 
 class TestTrapped:

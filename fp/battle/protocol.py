@@ -1041,7 +1041,10 @@ def move(battle, msg: Move):
         logger.info("Not adding struggle to {}'s moves".format(pkmn.name))
         return
 
-    if move_name == "healingwish":
+    # it fails if there is nothing to switch to
+    # |move|p2a: Lopunny|Healing Wish||[still]
+    # |-fail|p2a: Lopunny
+    if move_name == "healingwish" and "still" not in kwargs:
         logger.info(
             "{} used healingwish, setting side_condition to 1".format(pkmn.name)
         )
@@ -1113,19 +1116,6 @@ def move(battle, msg: Move):
             )
         )
         pkmn.can_have_choice_item = False
-
-    try:
-        mv = all_move_json[move_name]
-        move_type = mv[constants.TYPE]
-        if mv[constants.CATEGORY] != constants.MoveCategory.STATUS:
-            logger.info(
-                "{} used a {} move, removing {}gem from possible items".format(
-                    pkmn.name, move_type, move_type
-                )
-            )
-            pkmn.impossible_items.add("{}gem".format(move_type))
-    except KeyError:
-        pass
 
     try:
         if (
@@ -2798,6 +2788,56 @@ def rule_out_life_orb(pkmn: Pokemon):
     pkmn.impossible_items.add(constants.LIFE_ORB)
 
 
+def rule_out_gem(pkmn: Pokemon, msg: Move, messages: list[Message]):
+    """
+    A gem is used up by the first damaging move of its type, but not if that move misses, fails, or is
+    blocked, or on the turn that it charges
+
+    To be called after `msg` was applied, with the messages that came after it
+    """
+    move_json = all_move_json.get(msg.move_id)
+    if (
+        move_json is None
+        or move_json[constants.CATEGORY] == constants.MoveCategory.STATUS
+        or "still" in msg.kwargs
+        or (
+            msg.kwargs.from_ is not None
+            and msg.kwargs.from_.id not in CHOSEN_MOVE_SOURCES
+        )
+        or _move_was_unsuccessful(msg, messages)
+    ):
+        return
+
+    gem = "{}gem".format(move_json[constants.TYPE])
+    logger.info("{} did not use a {}, it cannot have one".format(pkmn.name, gem))
+    pkmn.impossible_items.add(gem)
+
+
+def move_sticky_barb(battle: Battle, attacking_side, move_name: str):
+    """
+    Sticky barb goes to a pokemon without an item that makes contact with its holder. PS does not show it
+
+    To be called when the move dealt damage
+    """
+    attacker = attacking_side.active
+    defending_side = battle.other_side(attacking_side)
+    if (
+        defending_side.active.item != "stickybarb"
+        or attacker.item is not None
+        or attacker.ability == "longreach"
+        or "contact" not in all_move_json[move_name][constants.FLAGS]
+    ):
+        return
+
+    logger.info(
+        "{} got the sticky barb of {}".format(attacker.name, defending_side.active.name)
+    )
+    _remove_active_item(defending_side, "stickybarb")
+    attacker.item = "stickybarb"
+    attacker.item_inferred = False
+    attacker.knocked_off = False
+
+
 # end-of-turn damage that happens after leftovers would have healed
 DAMAGE_AFTER_LEFTOVERS = {
     "leechseed",
@@ -2950,15 +2990,18 @@ def process_battle_updates(battle: Battle):
                 check_opponent_hiddenpower(battle, messages[i + 1])
             check_choicescarf(battle, messages)
             restore_sets_proven_by_moves(battle)
+            rule_out_gem(battle.opponent.active, msg, messages[i + 1 :])
             damage_dealt = get_damage_dealt(battle, msg, messages[i + 1 :])
             if damage_dealt:
                 rule_out_life_orb(battle.opponent.active)
                 update_dataset_possibilities(battle, damage_dealt, "damage_dealt")
+                move_sticky_barb(battle, battle.opponent, damage_dealt.move)
 
         elif isinstance(msg, Move):
             damage_dealt = get_damage_dealt(battle, msg, messages[i + 1 :])
             if damage_dealt:
                 update_dataset_possibilities(battle, damage_dealt, "damage_received")
+                move_sticky_barb(battle, battle.user, damage_dealt.move)
 
         elif (
             isinstance(msg, Switch)
