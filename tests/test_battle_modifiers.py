@@ -11392,3 +11392,92 @@ def test_permanent_forme_change_sets_the_ability(name, forme, ability):
     pkmn = Pokemon(name, 100)
     pkmn.forme_change(forme)
     assert ability == pkmn.ability
+
+
+class TestWrongItemAndSpeedGuesses:
+    @pytest.fixture(autouse=True)
+    def _setup(self):
+        self.battle = Battle(None)
+        self.battle.generation = "gen7"
+        self.battle.mode = StandardBattleMode()
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.battle.user.active = Pokemon("hippowdon", 100)
+        self.battle.user.active.ability = "sandstream"
+        self.battle.user.last_selected_move = LastUsedMove("hippowdon", "whirlwind", 0)
+
+    def process(self, *messages):
+        self.battle.msg_list = list(messages)
+        process_battle_updates(self.battle)
+
+    @pytest.mark.parametrize(
+        "first_move, item",
+        # the turn order was decided by the move that the bot chose, not by the one encore forced
+        [("Encore", constants.UNKNOWN_ITEM), ("Toxic", "choicescarf")],
+    )
+    def test_choice_scarf_is_not_inferred_from_encore(self, first_move, item):
+        self.battle.opponent.active = Pokemon("shuckle", 100)
+        self.process(
+            "|move|p2a: Shuckle|{}|p1a: Hippowdon".format(first_move),
+            "|move|p1a: Hippowdon|Earthquake|p2a: Shuckle",
+            "|-damage|p2a: Shuckle|73/100",
+        )
+        assert item == self.battle.opponent.active.item
+
+    @pytest.mark.parametrize("inferred", [True, False])
+    def test_min_speed_after_a_choice_scarf_is_swapped_away(self, inferred):
+        typhlosion = Pokemon("typhlosion", 100)
+        typhlosion.speed_range = StatRange(min=300, max=float("inf"))
+        if inferred:
+            typhlosion.item = "choicescarf"
+            typhlosion.item_inferred = True
+        self.battle.opponent.active = typhlosion
+        self.process(
+            "|-activate|p1a: Hippowdon|move: Trick|[of] p2a: Typhlosion",
+            "|-item|p2a: Typhlosion|Life Orb|[from] move: Switcheroo",
+            "|-item|p1a: Hippowdon|Choice Scarf|[from] move: Switcheroo",
+        )
+        # only divided once
+        assert 200 == typhlosion.speed_range.min
+        assert "lifeorb" == typhlosion.item
+        assert "choicescarf" == typhlosion.removed_item
+
+    @pytest.mark.parametrize(
+        "ability, ruled_out", [("Sheer Force", False), ("Guts", True)]
+    )
+    def test_life_orb_with_a_traced_ability(self, ability, ruled_out):
+        gardevoir = Pokemon("gardevoir", 100)
+        self.battle.opponent.active = gardevoir
+        self.process(
+            "|-ability|p2a: Gardevoir|{}|Trace|[from] ability: Trace|[of] p1a: Hippowdon".format(
+                ability
+            ),
+            "|move|p2a: Gardevoir|Focus Blast|p1a: Hippowdon",
+            "|-damage|p1a: Hippowdon|60/100",
+        )
+        assert ruled_out == (constants.LIFE_ORB in gardevoir.impossible_items)
+
+    @pytest.mark.parametrize(
+        "ailment",
+        [
+            "|-start|p2a: Garchomp|confusion|[fatigue]",
+            "|-status|p2a: Garchomp|par",
+        ],
+    )
+    @pytest.mark.parametrize(
+        "generation, ruled_out_immediately", [("gen4", False), ("gen5", True)]
+    )
+    def test_lum_berry(self, generation, ruled_out_immediately, ailment):
+        self.battle.generation = generation
+        garchomp = Pokemon("garchomp", 100)
+        self.battle.opponent.active = garchomp
+        self.process(ailment, "|upkeep")
+        assert ruled_out_immediately == ("lumberry" in garchomp.impossible_items)
+        self.process("|turn|2")
+        assert "lumberry" in garchomp.impossible_items
+
+    def test_lum_berry_is_not_ruled_out_for_a_healthy_pokemon(self):
+        self.battle.generation = "gen4"
+        self.battle.opponent.active = Pokemon("garchomp", 100)
+        self.process("|turn|2")
+        assert "lumberry" not in self.battle.opponent.active.impossible_items

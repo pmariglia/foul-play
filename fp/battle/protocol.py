@@ -81,6 +81,7 @@ from fp.battle.inference import get_used_move_id
 from fp.battle.inference import update_dataset_possibilities
 from fp.battle.inference import check_heavydutyboots
 from fp.battle.inference import could_have_ability
+from fp.battle.inference import could_ever_have_ability
 
 
 logger = logging.getLogger(__name__)
@@ -113,6 +114,14 @@ SIDE_CONDITION_DEFAULT_DURATION = {
 
 def remove_volatile(pkmn, volatile):
     pkmn.volatile_statuses = [vs for vs in pkmn.volatile_statuses if vs != volatile]
+
+
+def rule_out_lum_berry(pkmn):
+    """To be called when the pokemon would have eaten its lum berry by now"""
+    logger.info(
+        "{} is statused or confused, no longer guessing lumberry".format(pkmn.name)
+    )
+    pkmn.impossible_items.add("lumberry")
 
 
 def remove_destiny_bond(pkmn):
@@ -1161,13 +1170,8 @@ def status(battle, msg: Status):
     side.side_conditions[constants.TOXIC_COUNT] = 0
     side.toxic_orb_activated_this_turn = kwargs.is_from("toxicorb", EffectKind.ITEM)
 
-    if status_name is not None:
-        logger.info(
-            "No longer guessing lumberry because {} got status {}".format(
-                pkmn.name, status_name
-            )
-        )
-        pkmn.impossible_items.add("lumberry")
+    if status_name is not None and not battle.gen.berries_wait_for_forced_switches:
+        rule_out_lum_berry(pkmn)
 
     # |-status|p1a: Caterpie|brn|[from] ability: Flame Body|[of] p2a: Caterpie
     if (
@@ -1370,8 +1374,8 @@ def start_volatile_status(battle, msg: Start):
         pkmn.volatile_status_durations[constants.SLOW_START] = 6
 
     if volatile_status == constants.CONFUSION:
-        logger.info("{} got confused, no longer guessing lumberry".format(pkmn.name))
-        pkmn.impossible_items.add("lumberry")
+        if not battle.gen.berries_wait_for_forced_switches:
+            rule_out_lum_berry(pkmn)
         if "fatigue" in kwargs:
             logger.info(
                 "{} got confused from fatigue, removing lockedmove from volatile statuses".format(
@@ -1754,6 +1758,10 @@ def set_item(battle, msg: Item):
         and kwargs.from_.kind == EffectKind.MOVE
         and kwargs.from_.id in constants.ITEM_SWAPPING_MOVES
     )
+
+    # a scarf that was known or inferred is overwritten
+    if side.active.item == "choicescarf" and item != "choicescarf":
+        side.active.on_choice_scarf_lost()
 
     if (
         kwargs.from_ is not None
@@ -2544,6 +2552,15 @@ def transform(battle, msg: Transform):
 
 def turn(battle, msg: Turn):
     battle.turn = msg.number
+
+    if battle.gen.berries_wait_for_forced_switches:
+        for side in (battle.user, battle.opponent):
+            if side.active is not None and (
+                side.active.status is not None
+                or constants.CONFUSION in side.active.volatile_statuses
+            ):
+                rule_out_lum_berry(side.active)
+
     logger.info("")
     logger.info("Turn: {}".format(battle.turn))
 
@@ -2653,10 +2670,7 @@ def rule_out_life_orb(pkmn: Pokemon):
     To be called when the pokemon damaged its target with a move: life orb would have revealed itself.
     It stays hidden when the move misses, fails, is blocked, or (gen4) only hits a substitute
     """
-    if any(
-        normalize_name(a) in ["sheerforce", "magicguard"]
-        for a in pokedex[pkmn.name][constants.ABILITIES].values()
-    ):
+    if any(could_ever_have_ability(pkmn, a) for a in ("sheerforce", "magicguard")):
         return
     logger.info(
         "{} dealt damage with a move - not guessing lifeorb anymore".format(pkmn.name)

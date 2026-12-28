@@ -108,7 +108,7 @@ def _turn_order_is_unreliable(battle, messages: list[Message]) -> bool:
     )
 
 
-def _could_ever_have_ability(pokemon, ability: str) -> bool:
+def could_ever_have_ability(pokemon, ability: str) -> bool:
     # includes an ability its species does not have, e.g. from trace
     return pokemon.ability == ability or ability in [
         normalize_name(a) for a in pokedex[pokemon.name][constants.ABILITIES].values()
@@ -118,7 +118,7 @@ def _could_ever_have_ability(pokemon, ability: str) -> bool:
 def could_have_ability(pokemon, ability: str) -> bool:
     if pokemon.ability is not None:
         return pokemon.ability == ability
-    return _could_ever_have_ability(pokemon, ability)
+    return could_ever_have_ability(pokemon, ability)
 
 
 def could_move_last_in_priority_bracket(pokemon, move_name) -> bool:
@@ -126,13 +126,13 @@ def could_move_last_in_priority_bracket(pokemon, move_name) -> bool:
         move_name in all_move_json
         and all_move_json[move_name][constants.CATEGORY]
         == constants.MoveCategory.STATUS
-        and _could_ever_have_ability(pokemon, "myceliummight")
+        and could_ever_have_ability(pokemon, "myceliummight")
     )
 
 
 def can_have_priority_modified(battle, pokemon, move_name):
     return (
-        _could_ever_have_ability(pokemon, "prankster")
+        could_ever_have_ability(pokemon, "prankster")
         or (move_name == "grassyglide" and battle.field == constants.Terrain.GRASSY)
         or could_move_last_in_priority_bracket(pokemon, move_name)
         # gale wings gives flying moves +1 priority. From gen7 that is only at full HP,
@@ -140,13 +140,13 @@ def can_have_priority_modified(battle, pokemon, move_name):
         or (
             move_name in all_move_json
             and all_move_json[move_name][constants.TYPE] == "flying"
-            and _could_ever_have_ability(pokemon, "galewings")
+            and could_ever_have_ability(pokemon, "galewings")
         )
         # triage gives healing moves, including draining moves like giga drain, +3 priority
         or (
             move_name in all_move_json
             and all_move_json[move_name].get("flags", {}).get("heal")
-            and _could_ever_have_ability(pokemon, "triage")
+            and could_ever_have_ability(pokemon, "triage")
         )
     )
 
@@ -180,7 +180,7 @@ def ditto_is_active(battle):
 
 def can_have_speed_modified(battle, pokemon):
     return (
-        (pokemon.item is None and _could_ever_have_ability(pokemon, "unburden"))
+        (pokemon.item is None and could_ever_have_ability(pokemon, "unburden"))
         or (
             battle.weather in constants.RAINY_WEATHERS
             and could_have_ability(pokemon, "swiftswim")
@@ -468,7 +468,11 @@ def check_choicescarf(battle, messages: list[Message]):
             )
         )
 
-    if moves[0][1][constants.PRIORITY] != moves[1][1][constants.PRIORITY]:
+    if (
+        moves[0][1][constants.PRIORITY] != moves[1][1][constants.PRIORITY]
+        # the bot's move was replaced after the turn order was decided by the move it chose
+        or moves[0][1][constants.ID] == "encore"
+    ):
         return
 
     battle_copy = deepcopy(battle)
