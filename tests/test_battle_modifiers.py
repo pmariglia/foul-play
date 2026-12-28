@@ -10183,6 +10183,7 @@ class TestRuleOutLeftovers:
             "[from] Salt Cure",
             "[from] move: Whirlpool|[partiallytrapped]",
             "[from] ability: Bad Dreams|[of] p1a: Pikachu",
+            "[from] ability: Liquid Ooze|[of] p1a: Pikachu",
         ],
     )
     def test_damage_that_happens_after_leftovers(self, source):

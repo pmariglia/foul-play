@@ -3265,6 +3265,8 @@ def resolve_unrevealed_sticky_barb(battle: Battle):
 # end-of-turn damage that happens after leftovers would have healed
 DAMAGE_AFTER_LEFTOVERS = {
     "leechseed",
+    # hurts the pokemon that leech seed would have healed
+    "liquidooze",
     "psn",
     "tox",
     "brn",
