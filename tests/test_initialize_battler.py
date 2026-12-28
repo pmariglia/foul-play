@@ -11,6 +11,50 @@ class TestUpdateFromRequestJson:
     def _setup(self):
         self.battler = Battler()
 
+    def test_transformed_active_keeps_its_copied_stats(self):
+        # PS keeps the pokemon's own stats in the request while it is transformed
+        request = Request.from_json(
+            {
+                "rqid": 1,
+                "side": {
+                    "id": "p1",
+                    "pokemon": [
+                        {
+                            "ident": "p1: Ditto",
+                            "details": "Ditto, L87",
+                            "condition": "200/227",
+                            "active": True,
+                            "stats": {
+                                "atk": 133,
+                                "def": 133,
+                                "spa": 133,
+                                "spd": 133,
+                                "spe": 133,
+                            },
+                            "moves": ["tackle"],
+                            "baseAbility": "imposter",
+                            "item": "choicescarf",
+                            "ability": "intimidate",
+                        }
+                    ],
+                },
+            }
+        )
+        self.battler.active = Pokemon("ditto", 87)
+        self.battler.active.volatile_statuses.append(constants.TRANSFORM)
+        self.battler.active.stats[constants.ATTACK] = 300
+        self.battler.update_from_request(request)
+
+        assert 300 == self.battler.active.stats[constants.ATTACK]
+        # everything else still comes from the request
+        assert 200 == self.battler.active.hp
+        assert "choicescarf" == self.battler.active.item
+
+        # it has its own stats again once it is no longer transformed
+        self.battler.active.volatile_statuses.clear()
+        self.battler.update_from_request(request)
+        assert 133 == self.battler.active.stats[constants.ATTACK]
+
     def test_basic_updating_attributes_for_active_pkmn(self):
         request_dict = {
             "rqid": 1,

@@ -893,3 +893,64 @@ class TestPrepareBattles:
         fainted = battle_copy.opponent.reserve[0]
         assert fainted.item == constants.UNKNOWN_ITEM
         assert fainted.moves == []
+
+
+class TestSampleTransformedPokemon:
+    @pytest.fixture
+    def ditto(self):
+        # copied a pokemon that only has two moves
+        ditto = Pokemon("ditto", 100)
+        ditto.volatile_statuses.append(constants.TRANSFORM)
+        ditto.stats = dict(Pokemon("garchomp", 100).stats)
+        ditto.ability = "roughskin"
+        ditto.add_move("earthquake").current_pp = 3
+        ditto.add_move("outrage").current_pp = 5
+        ditto.hp = ditto.max_hp / 2
+        return ditto
+
+    @pytest.fixture
+    def mode(self):
+        mode = StandardBattleMode()
+        mode.smogon_sets.raw_pkmn_sets = {"ditto": {MOVES_STRING: [("transform", 1.0)]}}
+        mode.smogon_sets.pkmn_sets = {
+            "ditto": [
+                make_pkmn_set(
+                    ability="imposter",
+                    item="choicescarf",
+                    nature="relaxed",
+                    evs=(252, 0, 252, 0, 4, 0),
+                    tera_type="ghost",
+                )
+            ]
+        }
+        return mode
+
+    def test_keeps_what_was_copied(self, ditto, mode):
+        copied_stats = dict(ditto.stats)
+        _sample_pokemon(ditto, mode)
+
+        assert copied_stats == ditto.stats
+        assert "roughskin" == ditto.ability
+        assert [("earthquake", 3), ("outrage", 5)] == [
+            (m.name, m.current_pp) for m in ditto.moves
+        ]
+
+    def test_takes_what_is_not_copied_from_the_set(self, ditto, mode):
+        max_hp_before = ditto.max_hp
+        _sample_pokemon(ditto, mode)
+
+        assert "choicescarf" == ditto.item
+        assert "ghost" == ditto.tera_type
+        # hp is not copied when transforming
+        assert ditto.max_hp > max_hp_before
+        assert ditto.hp == pytest.approx(ditto.max_hp / 2, abs=1)
+
+    def test_uses_the_whole_set_when_not_transformed(self, ditto, mode):
+        ditto.volatile_statuses.clear()
+        ditto.ability = None
+        ditto.moves = []
+        _sample_pokemon(ditto, mode)
+
+        assert "imposter" == ditto.ability
+        assert Pokemon("garchomp", 100).stats != ditto.stats
+        assert "relaxed" == ditto.nature

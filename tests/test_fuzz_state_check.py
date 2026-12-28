@@ -245,9 +245,12 @@ class TestUser:
         battle.user.active.volatile_statuses.append(constants.TRANSFORM)
         weedle = ps["sides"]["p1"]["pokemon"][0]
         weedle["transformed"] = True
-        assert keys(battle, ps) == set()
         weedle["stats"]["atk"] = 300
+        # it still has its own stats
         assert keys(battle, ps) == {"user stats"}
+        # the opponent's stats are an estimate, so they do not have to be exact
+        battle.user.active.stats[constants.ATTACK] = 310
+        assert keys(battle, ps) == set()
 
     def test_missing_reserve_move(self, battle, ps):
         ps["sides"]["p1"]["pokemon"][1]["moves"].append({"id": "fly", "pp": 24})

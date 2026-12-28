@@ -296,7 +296,7 @@ def _compare_moves(
 
 
 def _compare_user_pokemon(
-    who: str, pkmn: Pokemon, ps_pkmn: dict, locked_into_move: bool
+    who: str, pkmn: Pokemon, ps_pkmn: dict, own_stats: dict, locked_into_move: bool
 ) -> Iterator[Mismatch]:
     yield from _compare_public_pokemon(who, pkmn, ps_pkmn)
     if ps_pkmn["hp"] == 0:
@@ -315,11 +315,11 @@ def _compare_user_pokemon(
     )
     if ps_pkmn["teraType"]:
         yield from compare("tera type", pkmn.tera_type, ps_pkmn["teraType"])
-    yield from compare(
-        "stats",
-        {s: pkmn.stats[constants.STAT_ABBREVIATION_LOOKUPS[s]] for s in STAT_NAMES},
-        {s: ps_pkmn["stats"][s] for s in STAT_NAMES},
-    )
+    stats = {s: pkmn.stats[constants.STAT_ABBREVIATION_LOOKUPS[s]] for s in STAT_NAMES}
+    # a transformed pokemon has the opponent's stats, which foul-play can only estimate. All that
+    # can be said is that it should not be using its own
+    if not ps_pkmn["transformed"] or stats == own_stats:
+        yield from compare("stats", stats, {s: ps_pkmn["stats"][s] for s in STAT_NAMES})
     # a request for a pokemon that is locked into a move only has that move, without its pp
     yield from _compare_moves(
         who,
@@ -415,7 +415,11 @@ def _compare_user(battle: Battle, ps: dict, side: str, other: str):
         # `index` is the pokemon's position in the request, which is PS's order
         ps_pkmn = ps["sides"][side]["pokemon"][pkmn.index - 1]
         yield from _compare_user_pokemon(
-            "user", pkmn, ps_pkmn, active_is_locked and pkmn is battler.active
+            "user",
+            pkmn,
+            ps_pkmn,
+            own_stats=battle.request.side.pokemon[pkmn.index - 1].stats,
+            locked_into_move=active_is_locked and pkmn is battler.active,
         )
 
         # the request hides mistakes in what was tracked from the protocol messages, but

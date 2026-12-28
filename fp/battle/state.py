@@ -423,6 +423,10 @@ class Battler:
             pkmn.status = request_pkmn.condition.status
             pkmn.ability = _ability_from_request(request_pkmn)
             pkmn.item = request_pkmn.item or None
+            if constants.TRANSFORM in pkmn.volatile_statuses:
+                # PS keeps the pokemon's own stats in the request while it is transformed.
+                # the stats copied from its target are the ones it is using
+                continue
             for stat, number in request_pkmn.stats.items():
                 pkmn.stats[constants.STAT_ABBREVIATION_LOOKUPS[stat]] = number
 
@@ -755,12 +759,13 @@ class Pokemon:
         if isinstance(evs, str):
             evs = [int(e) for e in evs.split(",")]
         hp_percent = self.hp / self.max_hp
-        self.stats = calculate_stats(
-            self.base_stats, self.level, evs=evs, nature=nature
-        )
+        stats = calculate_stats(self.base_stats, self.level, evs=evs, nature=nature)
         self.nature = nature
         self.evs = evs
-        self.max_hp = self.stats.pop(constants.HITPOINTS)
+        self.max_hp = stats.pop(constants.HITPOINTS)
+        # a transformed pokemon only has its own hp, the other stats were copied from its target
+        if constants.TRANSFORM not in self.volatile_statuses:
+            self.stats = stats
         self.hp = round(self.max_hp * hp_percent)
 
     def add_move(self, move_name: str):

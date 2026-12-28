@@ -120,6 +120,8 @@ Some things are not compared:
   on the field still are.
 - volatiles that only one of the two uses for bookkeeping. They are listed with the reason at the
   top of `fuzz/state_check.py`; add to that list when a mismatch turns out to be harmless.
+- the exact stats of a transformed pokemon: they are the opponent's, which foul-play estimates. It is
+  only a mismatch when the pokemon still has its own stats.
 - `can_have_choice_item`, because foul-play also clears it when a choice item is merely unlikely.
 
 It cannot tell that foul-play should have inferred something but did not.

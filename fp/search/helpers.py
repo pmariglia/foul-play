@@ -41,9 +41,11 @@ def populate_pkmn_from_set(
 ):
     known_pokemon_moves = pkmn.moves
 
-    pkmn.moves = []
-    for mv in set_.pkmn_moveset.moves:
-        pkmn.add_move(mv)
+    # a transformed pokemon has the moves of its target instead of the ones in its set
+    if constants.TRANSFORM not in pkmn.volatile_statuses:
+        pkmn.moves = []
+        for mv in set_.pkmn_moveset.moves:
+            pkmn.add_move(mv)
     pkmn.ability = pkmn.ability or set_.pkmn_set.ability
     if pkmn.item == constants.UNKNOWN_ITEM:
         pkmn.item = set_.pkmn_set.item
