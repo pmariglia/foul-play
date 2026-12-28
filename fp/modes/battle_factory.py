@@ -44,6 +44,10 @@ class BattleFactoryMode(StandardBattleMode):
         # battle factory pkmn are known from team preview; nothing to add mid-battle
         pass
 
+    def cannot_have_move(self, pkmn, move_name: str) -> bool:
+        # the datasets have every set that exists
+        return move_name not in self.team_datasets.get_all_possible_moves(pkmn)
+
     def prepare_battles(self, battle, num_battles):
         return prepare_random_battles(battle, num_battles)
 

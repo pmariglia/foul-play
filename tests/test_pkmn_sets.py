@@ -95,6 +95,17 @@ class TestSmogonDatasets:
         assert "gen5ou" == self.smogon_sets.pkmn_mode
         assert 5 == len(self.smogon_sets.pkmn_sets)
 
+    def test_was_never_used_with(self):
+        self.smogon_sets.initialize(
+            FormatSpec.from_format_string("gen5ou"), {"heatran"}
+        )
+        heatran = Pokemon("heatran", 100)
+        assert not self.smogon_sets.was_never_used_with(heatran, "lavaplume")
+        assert self.smogon_sets.was_never_used_with(heatran, "surf")
+        # there are no stats for it
+        unknown = Pokemon("azelf", 100)
+        assert not self.smogon_sets.was_never_used_with(unknown, "surf")
+
     def test_smogon_datasets_initialize_gen4(self):
         self.smogon_sets.initialize(
             FormatSpec.from_format_string("gen4ou"),

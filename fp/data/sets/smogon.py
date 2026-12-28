@@ -39,6 +39,8 @@ TERA_TYPE_STRING = "tera_types"
 EFFECTIVENESS = "effectiveness"
 TEAMMATES = "teammates"
 RAW_COUNT = "raw_count"
+# every move the pokemon was used with, `MOVES_STRING` only has the most common ones
+ALL_MOVES_STRING = "all_moves"
 
 
 class SmogonSets(PokemonSets):
@@ -171,6 +173,7 @@ class SmogonSets(PokemonSets):
             final_infos[normalized_name][MOVES_STRING] = sorted(
                 moves, key=lambda x: x[1], reverse=True
             )[:100]
+            final_infos[normalized_name][ALL_MOVES_STRING] = {m for m, _ in moves}
             final_infos[normalized_name][ABILITY_STRING] = sorted(
                 abilities, key=lambda x: x[1], reverse=True
             )
@@ -292,6 +295,11 @@ class SmogonSets(PokemonSets):
         return self.get_pkmn_by_name_in_dict(pkmn, self.raw_pkmn_sets).get(
             MOVES_STRING, []
         )
+
+    def was_never_used_with(self, pkmn: Pokemon, move_name: str) -> bool:
+        """False if there are no stats for this pokemon"""
+        all_moves = self.get_pkmn_by_name_in_dict(pkmn, self.raw_pkmn_sets)
+        return bool(all_moves) and move_name not in all_moves[ALL_MOVES_STRING]
 
     def get_raw_count(self, pkmn_name) -> int | None:
         if pkmn_name not in self.all_pkmn_counts:

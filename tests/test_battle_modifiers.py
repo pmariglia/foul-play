@@ -13,10 +13,12 @@ from fp.modes.base import _switch_active_with_zoroark_from_reserves
 from fp.modes.battle_factory import BattleFactoryMode
 from fp.modes.random_battle import RandomBattleMode
 from fp.modes.standard_battle import StandardBattleMode
+from fp.search.poke_engine_helpers import battle_to_poke_engine_state
 from fp.data import pokedex
 from fp.generations import generation_mechanics
 from fp.data.sets import (
     BattleFactoryTeamDatasets,
+    TeamDatasets,
     PredictedPokemonSet,
     PokemonSet,
     PokemonMoveset,
@@ -11532,6 +11534,90 @@ class TestGemStickyBarbAndHealingWish:
         assert "stickybarb" == bot.item
         assert opponent.item is None
         assert "stickybarb" == opponent.removed_item
+
+
+class TestRoomsAreNotTerrain:
+    @pytest.fixture(autouse=True)
+    def _setup(self):
+        self.battle = Battle(None)
+        self.battle.generation = "gen9"
+        self.battle.mode = StandardBattleMode()
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.battle.user.active = Pokemon("gothitelle", 100)
+        self.battle.opponent.active = Pokemon("thundurus", 100)
+
+    def process(self, *messages):
+        self.battle.msg_list = list(messages)
+        process_battle_updates(self.battle)
+
+    @pytest.mark.parametrize("room", ["Magic Room", "Wonder Room"])
+    def test_room_can_be_sent_to_the_engine(self, room):
+        self.process("|-fieldstart|move: {}|[of] p1a: Gothitelle".format(room))
+        assert self.battle.field is None
+        battle_to_poke_engine_state(self.battle)
+
+    @pytest.mark.parametrize("room", ["Magic Room", "Wonder Room"])
+    def test_room_leaves_the_terrain_alone(self, room):
+        self.process("|-fieldstart|move: Electric Terrain")
+        self.process("|-fieldstart|move: {}|[of] p1a: Gothitelle".format(room))
+        assert constants.Terrain.ELECTRIC == self.battle.field
+        self.process("|-fieldend|move: {}".format(room))
+        assert constants.Terrain.ELECTRIC == self.battle.field
+        assert 5 == self.battle.field_turns_remaining
+
+    @pytest.mark.parametrize("terrain", list(constants.Terrain))
+    def test_terrain(self, terrain):
+        name = terrain.replace("terrain", " Terrain").title()
+        self.process("|-fieldstart|move: {}".format(name))
+        assert terrain == self.battle.field
+        self.process("|-fieldend|move: {}".format(name))
+        assert self.battle.field is None
+
+
+class TestZoroarkInTeamFormats:
+    @pytest.fixture(autouse=True)
+    def _setup(self):
+        self.battle = Battle(None)
+        self.battle.generation = "gen9"
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.battle.user.active = Pokemon("volcanion", 100)
+        self.battle.opponent.active = Pokemon("cinderace", 100)
+        self.battle.user.last_selected_move = LastUsedMove("volcanion", "tackle", 0)
+        self.battle.opponent.reserve = [Pokemon("zoroarkhisui", 100)]
+
+    def use_shadow_ball(self, mode, usage_stats):
+        self.battle.mode = mode
+        mode.team_datasets = TeamDatasets()
+        mode.team_datasets.raw_pkmn_sets = {
+            "cinderace": {"fire|blaze|leftovers|jolly|0,252,0,0,4,252|pyroball": 1},
+            "zoroarkhisui": {
+                "fire|illusion|lifeorb|timid|0,0,0,252,4,252|shadowball": 1
+            },
+        }
+        mode.team_datasets._add_to_pkmn_sets(mode.team_datasets.raw_pkmn_sets)
+        mode.smogon_sets.raw_pkmn_sets = usage_stats
+        self.battle.msg_list = ["|move|p2a: Cinderace|Shadow Ball|p1a: Volcanion"]
+        process_battle_updates(self.battle)
+        return self.battle.opponent.active.name
+
+    @pytest.mark.parametrize(
+        "usage_stats, name",
+        [
+            # rare enough to not be in the team datasets
+            ({"cinderace": {"all_moves": {"pyroball", "shadowball"}}}, "cinderace"),
+            ({"cinderace": {"all_moves": {"pyroball"}}}, "zoroarkhisui"),
+            # nothing is known about the pokemon
+            ({}, "cinderace"),
+        ],
+    )
+    def test_standard_battle(self, usage_stats, name):
+        assert name == self.use_shadow_ball(StandardBattleMode(), usage_stats)
+
+    def test_battle_factory(self):
+        # its datasets are complete and there are no usage stats
+        assert "zoroarkhisui" == self.use_shadow_ball(BattleFactoryMode(), {})
 
 
 class TestTrapped:

@@ -120,6 +120,8 @@ ABILITIES_THAT_PREVENT_EATING_BERRIES = (
     "asonespectrier",
 )
 
+TERRAINS = set(constants.Terrain)
+
 PP_RESTORED_BY_BERRY = {"leppaberry": 10, "mysteryberry": 5}
 
 SIDE_CONDITION_DEFAULT_DURATION = {
@@ -1764,6 +1766,9 @@ def fieldstart(battle, msg: FieldStart):
     elif field_name == constants.GRAVITY:
         logger.info("Setting gravity")
         battle.gravity = True
+    elif field_name not in TERRAINS:
+        # e.g. magic room and wonder room. They can be active at the same time as a terrain
+        logger.info("Ignoring the start of {}".format(field_name))
     else:
         logger.info("Setting the field to {}".format(field_name))
         battle.field = field_name
@@ -1782,6 +1787,8 @@ def fieldend(battle, msg: FieldEnd):
     elif field_name == constants.GRAVITY:
         logger.info("Removing gravity")
         battle.gravity = False
+    elif field_name not in TERRAINS:
+        logger.info("Ignoring the end of {}".format(field_name))
     else:
         logger.info("Setting the field to None")
         battle.field = None

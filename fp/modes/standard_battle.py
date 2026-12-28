@@ -132,16 +132,22 @@ class StandardBattleMode(BattleMode):
     def prepare_battles(self, battle, num_battles):
         return standard_battles.prepare_battles(battle, num_battles)
 
+    def cannot_have_move(self, pkmn, move_name: str) -> bool:
+        # the team datasets are only a sample of the sets that are used
+        return move_name not in self.team_datasets.get_all_possible_moves(
+            pkmn
+        ) and self.smogon_sets.was_never_used_with(pkmn, move_name)
+
     def check_zoroark_from_move(
         self, battle, side, pkmn, msg: Move, move_name: str, zoroark_from_reserves
     ):
-        # in battle factory we can deduce that there is a zoroark in front of us
-        # if we see a move that is not in the known moveset and a zoroark is in the reserves
+        # we can deduce that there is a zoroark in front of us if we see a move
+        # that the pokemon cannot have and a zoroark is in the reserves
         if (
             battle.is_opponent_side(msg.user.side)
             and zoroark_from_reserves is not None
             and "transform" not in pkmn.volatile_statuses
-            and move_name not in self.team_datasets.get_all_possible_moves(pkmn)
+            and self.cannot_have_move(pkmn, move_name)
             and move_name
             in self.team_datasets.get_all_possible_moves(zoroark_from_reserves)
             and msg.kwargs.from_ is None
