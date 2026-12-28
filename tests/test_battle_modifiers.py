@@ -12175,6 +12175,14 @@ class TestRemainingFuzzerFindings:
         impossible = self.battle.opponent.active.impossible_items
         assert orbs == impossible & {"flameorb", "toxicorb"}
 
+    def test_jaboca_berry_is_gone_after_its_damage(self):
+        self.process(
+            "|-enditem|p2a: Venusaur|Jaboca Berry|[eat]",
+            "|-damage|p1a: Dusclops|200/284|[from] item: Jaboca Berry|[of] p2a: Venusaur",
+        )
+        assert self.battle.opponent.active.item is None
+        assert self.battle.opponent.active.removed_item == "jabocaberry"
+
     def test_iron_ball_halves_speed(self):
         self.battle.user.active.stats[constants.SPEED] = 100
         self.battle.user.active.item = "ironball"

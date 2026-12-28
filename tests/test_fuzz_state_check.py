@@ -217,6 +217,37 @@ class TestOpponent:
         assert ("opponent speed range" in keys(battle, ps)) == mismatch
 
 
+def test_request_shows_that_own_lock_ended(battle, ps):
+    battle.user.active.volatile_statuses.append(constants.LOCKED_MOVE)
+    battle.user.active.volatile_status_durations[constants.LOCKED_MOVE] = 2
+    assert keys(battle, ps) == set()
+    battle.user.update_from_request(battle.request)
+    assert battle.user.active.volatile_statuses == []
+    assert battle.user.active.volatile_status_durations[constants.LOCKED_MOVE] == 0
+
+
+def test_request_with_locked_move_keeps_the_lock(battle):
+    battle.user.active.volatile_statuses.append(constants.LOCKED_MOVE)
+    battle.request = Request.from_json(
+        {
+            "rqid": 5,
+            "active": [
+                {"trapped": True, "moves": [{"move": "Outrage", "id": "outrage"}]}
+            ],
+            "side": {"id": "p1", "pokemon": []},
+        }
+    )
+    battle.user.update_from_request(battle.request)
+    assert battle.user.active.volatile_statuses == [constants.LOCKED_MOVE]
+
+
+@pytest.mark.parametrize("ability, mismatch", [("owntempo", False), ("pressure", True)])
+def test_unseen_end_of_opponents_lock(battle, ps, ability, mismatch):
+    battle.opponent.active.volatile_statuses.append(constants.LOCKED_MOVE)
+    ps["sides"]["p2"]["pokemon"][0]["ability"] = ability
+    assert ("opponent volatile lockedmove" in keys(battle, ps)) == mismatch
+
+
 def test_rooms(battle, ps):
     ps["pseudoWeather"] = {"magicroom": {"duration": 3}}
     assert keys(battle, ps) == {"field magicroom"}

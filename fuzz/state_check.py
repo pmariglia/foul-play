@@ -275,11 +275,13 @@ def _compare_side(
         # foul-play leaves it out on purpose: the request only offers `recharge`
         ps_volatiles.discard("mustrecharge")
     if (
-        constants.CONFUSION in ps_volatiles
+        # the bot's next move request shows it
+        (who == "opponent" or ps["requestState"] != "move")
         and constants.LOCKED_MOVE not in ps_volatiles
+        and (constants.CONFUSION in ps_volatiles or ps_active["ability"] == "owntempo")
     ):
         # the end of a locked move is only shown by the confusion it causes, so it cannot be
-        # seen on a pokemon that is confused already
+        # seen on a pokemon that is confused already or cannot be confused
         volatiles.discard(constants.LOCKED_MOVE)
     if who == "opponent" and active.ability != "unburden":
         # added in case the unknown ability is unburden, it does nothing with another ability

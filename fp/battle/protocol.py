@@ -855,8 +855,12 @@ def _heal_or_damage(battle, msg: Heal | Damage):
         # |-heal|p2a: Heatran|90/100|[from] item: Shell Bell|[of] p1a: Slowbro
         holder = pkmn if isinstance(msg, Heal) else other_side.active
         item = kwargs.from_.id
-        logger.info("Setting {}'s item to: {}".format(holder.name, item))
-        holder.item = item
+        # jaboca and rowap berry are eaten before they deal their damage
+        if holder.item is None and item.endswith("berry"):
+            logger.info("{} already used up its {}".format(holder.name, item))
+        else:
+            logger.info("Setting {}'s item to: {}".format(holder.name, item))
+            holder.item = item
 
     if kwargs.is_from("healingwish"):
         logger.info(

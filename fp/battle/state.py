@@ -486,6 +486,17 @@ class Battler:
         self.active.can_dynamax = active_request.can_dynamax
         self.active.can_terastallize = active_request.can_terastallize or False
 
+        # a locked move has no pp in the request. The end of the lock is not always announced:
+        # own tempo prevents the confusion that shows it
+        if constants.LOCKED_MOVE in self.active.volatile_statuses and any(
+            m.pp is not None for m in active_request.moves
+        ):
+            logger.info("{} can choose its move again".format(self.active.name))
+            self.active.volatile_statuses = [
+                v for v in self.active.volatile_statuses if v != constants.LOCKED_MOVE
+            ]
+            self.active.volatile_status_durations[constants.LOCKED_MOVE] = 0
+
         # request JSON gives detailed information about the moves
         # available to the active pkmn. Take those as the source of truth
         self.active.moves.clear()
