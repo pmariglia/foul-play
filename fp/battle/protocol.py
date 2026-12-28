@@ -585,8 +585,10 @@ def _heal_or_damage(battle, msg: Heal | Damage):
         pkmn.terastallized = False
 
     # increase the amount of turns toxic has been active
-    if condition.status == constants.Status.TOXIC and kwargs.is_from(
-        constants.Status.POISON
+    if (
+        not battle.gen.toxic_count_increments_end_of_turn
+        and condition.status == constants.Status.TOXIC
+        and kwargs.is_from(constants.Status.POISON)
     ):
         side.side_conditions[constants.TOXIC_COUNT] += 1
 
@@ -1111,6 +1113,10 @@ def status(battle, msg: Status):
     status_name = msg.status
     logger.info("{} got status: {}".format(pkmn.name, status_name))
     pkmn.status = status_name
+
+    # a pokemon can be badly poisoned and use rest, which replaces the status without curing it
+    side.side_conditions[constants.TOXIC_COUNT] = 0
+    side.toxic_orb_activated_this_turn = kwargs.is_from("toxicorb", EffectKind.ITEM)
 
     if status_name is not None:
         logger.info(
@@ -2187,6 +2193,9 @@ def cant(battle, msg: Cant):
         other_side.active.volatile_status_durations[constants.PARTIALLY_TRAPPED] = 0
 
 
+MAX_TOXIC_COUNT = 15
+
+
 def upkeep(battle, _: Upkeep):
     if battle.trick_room:
         battle.trick_room_turns_remaining -= 1
@@ -2367,6 +2376,24 @@ def upkeep(battle, _: Upkeep):
             )
             side.side_conditions[constants.PROTECT] = 0
         side.used_protect_this_turn = False
+
+        # not based on the damage because that can be prevented, e.g. by poison heal or magic guard.
+        # toxic orb activates after the point at which toxic deals damage
+        if (
+            battle.gen.toxic_count_increments_end_of_turn
+            and side.active.status == constants.Status.TOXIC
+            and side.active.hp > 0
+            and not side.toxic_orb_activated_this_turn
+        ):
+            side.side_conditions[constants.TOXIC_COUNT] = min(
+                side.side_conditions[constants.TOXIC_COUNT] + 1, MAX_TOXIC_COUNT
+            )
+            logger.info(
+                "Setting toxic count to {} for {}".format(
+                    side.side_conditions[constants.TOXIC_COUNT], side.active.name
+                )
+            )
+        side.toxic_orb_activated_this_turn = False
 
     if battle.user.wish[0] > 0:
         battle.user.wish = (battle.user.wish[0] - 1, battle.user.wish[1])

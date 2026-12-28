@@ -43,6 +43,10 @@ class GenerationMechanics:
     # gen3/gen4 increment taunt duration at end-of-turn rather than when the move is used
     taunt_duration_increments_end_of_turn: bool = False
 
+    # the damage of toxic increases at the end of every turn, even when the damage is prevented.
+    # in gen1/gen2 the damage is dealt after the pokemon moves instead
+    toxic_count_increments_end_of_turn: bool = True
+
     # gen3-5 weather set by an ability lasts forever
     ability_weather_is_permanent: bool = False
 
@@ -123,6 +127,7 @@ GEN3 = replace(
 GEN2 = replace(
     GEN3,
     max_pp=_gen_1_2_max_pp,
+    toxic_count_increments_end_of_turn=False,
     taunt_duration_increments_end_of_turn=False,
     ability_weather_is_permanent=False,
     pressure_revealed_on_switch_in=True,

@@ -1246,27 +1246,31 @@ class TestHealOrDamage:
         damage(self.battle, parse_as(protocol_messages.Damage, split_msg))
         assert "lifeorb" == self.battle.opponent.active.item
 
-    def test_damage_caused_by_toxic_increases_side_condition_toxic_counter_for_opponent(
+    def test_gen2_damage_caused_by_toxic_increases_side_condition_toxic_counter_for_opponent(
         self,
     ):
+        self.battle.generation = "gen2"
         split_msg = ["", "-damage", "p2a: Caterpie", "94/100 tox", "[from] psn"]
         damage(self.battle, parse_as(protocol_messages.Damage, split_msg))
         assert 1 == self.battle.opponent.side_conditions[constants.TOXIC_COUNT]
 
-    def test_damage_caused_by_toxic_increases_side_condition_toxic_counter_for_user(
+    def test_gen2_damage_caused_by_toxic_increases_side_condition_toxic_counter_for_user(
         self,
     ):
+        self.battle.generation = "gen2"
         split_msg = ["", "-damage", "p1a: Caterpie", "94/100 tox", "[from] psn"]
         damage(self.battle, parse_as(protocol_messages.Damage, split_msg))
         assert 1 == self.battle.user.side_conditions[constants.TOXIC_COUNT]
 
-    def test_toxic_count_increases_to_2(self):
+    def test_gen2_toxic_count_increases_to_2(self):
+        self.battle.generation = "gen2"
         self.battle.opponent.side_conditions[constants.TOXIC_COUNT] = 1
         split_msg = ["", "-damage", "p2a: Caterpie", "94/100 tox", "[from] psn"]
         damage(self.battle, parse_as(protocol_messages.Damage, split_msg))
         assert 2 == self.battle.opponent.side_conditions[constants.TOXIC_COUNT]
 
-    def test_damage_caused_by_non_toxic_damage_does_not_increase_toxic_count(self):
+    def test_gen2_damage_caused_by_non_toxic_damage_does_not_increase_toxic_count(self):
+        self.battle.generation = "gen2"
         split_msg = [
             "",
             "-damage",
@@ -10597,3 +10601,67 @@ class TestProtectCount:
         process_battle_updates(self.battle)
 
         assert 0 == self.battle.opponent.side_conditions[constants.PROTECT]
+
+
+class TestToxicCount:
+    TOXIC = "|-status|p2a: Umbreon|tox"
+    TOXIC_ORB = "|-status|p2a: Umbreon|tox|[from] item: Toxic Orb"
+    DAMAGE = "|-damage|p2a: Umbreon|80/100 tox|[from] psn"
+    POISON_HEAL = "|-heal|p2a: Umbreon|80/100 tox|[from] ability: Poison Heal"
+    REST = "|-status|p2a: Umbreon|slp|[from] move: Rest"
+    WAKE_UP = "|-curestatus|p2a: Umbreon|slp|[msg]"
+    SWITCH = "|switch|p2a: Weedle|Weedle, L100|100/100"
+    SWITCH_TOXIC = "|switch|p2a: Weedle|Weedle, L100|100/100 tox"
+    FAINT = "|-damage|p2a: Umbreon|0 fnt|[from] psn"
+
+    @pytest.fixture(autouse=True)
+    def _setup(self):
+        self.battle = Battle(None)
+        self.battle.generation = "gen9"
+        self.battle.mode = StandardBattleMode()
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.battle.user.active = Pokemon("pikachu", 100)
+        self.battle.user.last_selected_move = LastUsedMove("pikachu", "tackle", 0)
+        self.battle.opponent.active = Pokemon("umbreon", 100)
+
+    def play_turns(self, turns):
+        counts = []
+        for turn_number, messages in enumerate(turns, start=2):
+            self.battle.msg_list = messages + ["|", "|upkeep", f"|turn|{turn_number}"]
+            process_battle_updates(self.battle)
+            counts.append(self.battle.opponent.side_conditions[constants.TOXIC_COUNT])
+        return counts
+
+    @pytest.mark.parametrize(
+        "turns, expected",
+        [
+            ([[TOXIC, DAMAGE], [DAMAGE], [DAMAGE]], [1, 2, 3]),
+            # magic guard, or poison heal at full hp
+            ([[TOXIC], [], []], [1, 2, 3]),
+            ([[TOXIC, POISON_HEAL], [POISON_HEAL]], [1, 2]),
+            ([[TOXIC_ORB], [POISON_HEAL], []], [0, 1, 2]),
+            ([[TOXIC], [], [REST], [WAKE_UP], [TOXIC]], [1, 2, 0, 0, 1]),
+            ([[TOXIC], [], [SWITCH]], [1, 2, 0]),
+            ([[TOXIC], [], [SWITCH_TOXIC]], [1, 2, 1]),
+            ([["|-status|p2a: Umbreon|psn"], []], [0, 0]),
+            ([[TOXIC]] + [[]] * 16, list(range(1, 16)) + [15, 15]),
+        ],
+    )
+    def test_count_after_each_turn(self, turns, expected):
+        assert expected == self.play_turns(turns)
+        assert 0 == self.battle.user.side_conditions[constants.TOXIC_COUNT]
+
+    def test_replacing_a_pokemon_that_fainted_from_toxic(self):
+        self.play_turns([[self.TOXIC]])
+        self.battle.msg_list = [self.FAINT, "|faint|p2a: Umbreon", "|upkeep"]
+        process_battle_updates(self.battle)
+        self.battle.msg_list = [self.SWITCH_TOXIC, "|turn|3"]
+        process_battle_updates(self.battle)
+
+        assert 0 == self.battle.opponent.side_conditions[constants.TOXIC_COUNT]
+        assert [1] == self.play_turns([[]])
+
+    def test_gen2_counts_the_damage_instead_of_the_turns(self):
+        self.battle.generation = "gen2"
+        assert [1, 1] == self.play_turns([[self.TOXIC, self.DAMAGE], []])

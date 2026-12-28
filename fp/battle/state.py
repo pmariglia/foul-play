@@ -244,6 +244,7 @@ class Battler:
         self.shed_tailing = False
         self.dancer_activated = False
         self.used_protect_this_turn = False
+        self.toxic_orb_activated_this_turn = False
         self.wish = (0, 0)
         self.future_sight = (0, "")
 
