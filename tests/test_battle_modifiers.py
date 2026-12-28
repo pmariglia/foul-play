@@ -12391,6 +12391,35 @@ class TestRemainingFuzzerFindings:
         assert self.battle.user.active.item is None
         assert self.battle.opponent.active.item == item
 
+    @pytest.mark.parametrize("move_name", ["Trick", "Switcheroo"])
+    @pytest.mark.parametrize("item", ["White Herb", "Electric Seed", "Room Service"])
+    @pytest.mark.parametrize("used", [True, False])
+    def test_item_used_up_when_it_is_received(self, move_name, item, used):
+        source = "|[from] move: {}".format(move_name)
+        self.battle.user.active.item = item.replace(" ", "").lower()
+        self.battle.opponent.active.item = "choicespecs"
+        self.process(
+            "|move|p1a: Dusclops|{}|p2a: Venusaur".format(move_name),
+            *(["|-enditem|p2a: Venusaur|" + item] if used else []),
+            "|-item|p2a: Venusaur|" + item + source,
+            "|-item|p1a: Dusclops|Choice Specs" + source,
+        )
+        item = item.replace(" ", "").lower()
+        assert self.battle.opponent.active.item == (None if used else item)
+        assert self.battle.user.active.item == "choicespecs"
+
+    def test_receives_the_same_item_as_one_used_before(self):
+        self.battle.user.active.item = "whiteherb"
+        self.process(
+            "|move|p2a: Venusaur|Leaf Storm|p1a: Dusclops",
+            "|-enditem|p2a: Venusaur|White Herb",
+            "|move|p1a: Dusclops|Trick|p2a: Venusaur",
+            "|-item|p2a: Venusaur|White Herb|[from] move: Trick",
+            "|-enditem|p1a: Dusclops|White Herb|[silent]|[from] move: Trick",
+        )
+        assert self.battle.opponent.active.item == "whiteherb"
+        assert self.battle.user.active.item is None
+
     def test_iron_ball_halves_speed(self):
         self.battle.user.active.stats[constants.SPEED] = 100
         self.battle.user.active.item = "ironball"

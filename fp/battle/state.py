@@ -282,6 +282,8 @@ class Battler:
         self.trapped = False
         self.baton_passing = False
         self.shed_tailing = False
+        # the item that the active pokemon lost since the last move started
+        self.item_lost_during_move = None
         self.dancer_activated = False
         # an immunity that is shown now is not about `last_used_move`: it did damage already, or
         # something else happened since, e.g. magic bounce reflected a move or synchronize activated

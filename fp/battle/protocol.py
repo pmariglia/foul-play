@@ -1165,6 +1165,8 @@ def move(battle, msg: Move):
     side = battle.side(msg.user.side)
     pkmn = side.active
     opposing_pkmn = battle.other_side(side).active
+    battle.user.item_lost_during_move = None
+    battle.opponent.item_lost_during_move = None
 
     side.last_used_move_is_over = side.dancer_activated or (
         msg.kwargs.from_ is not None and msg.kwargs.from_.id not in CHOSEN_MOVE_SOURCES
@@ -2257,8 +2259,15 @@ def set_item(battle, msg: Item):
         if from_item_swapping_move:
             other_side.active.forget_speed_range()
 
-    logger.info("Setting {}'s item to {}".format(side.active.name, item))
-    side.active.item = item
+    # an item can be used up as soon as it is received, which is shown before it is received
+    # |-enditem|p2a: Cloyster|White Herb
+    # |-item|p2a: Cloyster|White Herb|[from] move: Trick
+    if from_item_swapping_move and side.item_lost_during_move == item:
+        logger.info("{} already used up its {}".format(side.active.name, item))
+        side.active.item = None
+    else:
+        logger.info("Setting {}'s item to {}".format(side.active.name, item))
+        side.active.item = item
 
     # a pokemon that had its item knocked off can be given a new one, e.g. by trick
     side.active.knocked_off = False
@@ -2286,6 +2295,7 @@ def remove_item(battle, msg: EndItem):
     side = battle.side(msg.pokemon.side)
 
     _remove_active_item(side, normalize_name(msg.item))
+    side.item_lost_during_move = normalize_name(msg.item)
 
     if msg.kwargs.is_from("knockoff"):
         logger.info("Knockoff removed {}'s item".format(side.active.name))
