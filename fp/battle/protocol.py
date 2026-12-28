@@ -950,32 +950,15 @@ def move(battle, msg: Move):
     if not from_sleeptalk:
         pkmn.acted_since_switch_in = True
 
-    try:
-        category = all_move_json[move_name][constants.CATEGORY]
-        logger.info("Setting {}'s last used move: {}".format(pkmn.name, move_name))
-        if not from_sleeptalk:
-            side.last_used_move = LastUsedMove(
-                pokemon_name=pkmn.name, move=move_name, turn=battle.turn
-            )
-    except KeyError:
-        category = None
-        if not from_sleeptalk:
-            side.last_used_move = LastUsedMove(
-                pokemon_name=pkmn.name, move=constants.DO_NOTHING_MOVE, turn=battle.turn
-            )
-
-    # if this pokemon used a damaging move, eliminate the possibility of guessing a lifeorb
-    # the lifeorb will reveal itself if it has it
-    if category in constants.DAMAGING_CATEGORIES and not any(
-        [
-            normalize_name(a) in ["sheerforce", "magicguard"]
-            for a in pokedex[pkmn.name][constants.ABILITIES].values()
-        ]
-    ):
-        logger.info(
-            "{} used a damaging move - not guessing lifeorb anymore".format(pkmn.name)
+    logger.info("Setting {}'s last used move: {}".format(pkmn.name, move_name))
+    if not from_sleeptalk:
+        side.last_used_move = LastUsedMove(
+            pokemon_name=pkmn.name,
+            move=(
+                move_name if move_name in all_move_json else constants.DO_NOTHING_MOVE
+            ),
+            turn=battle.turn,
         )
-        pkmn.impossible_items.add(constants.LIFE_ORB)
 
     # there is nothing special in the protocol for "wish" - it must be extracted here
     if move_name == constants.WISH and "still" not in kwargs:
@@ -2573,6 +2556,22 @@ def apply_message(battle: Battle, msg: Message):
         handler(battle, msg)
 
 
+def rule_out_life_orb(pkmn: Pokemon):
+    """
+    To be called when the pokemon damaged its target with a move: life orb would have revealed itself.
+    It stays hidden when the move misses, fails, is blocked, or (gen4) only hits a substitute
+    """
+    if any(
+        normalize_name(a) in ["sheerforce", "magicguard"]
+        for a in pokedex[pkmn.name][constants.ABILITIES].values()
+    ):
+        return
+    logger.info(
+        "{} dealt damage with a move - not guessing lifeorb anymore".format(pkmn.name)
+    )
+    pkmn.impossible_items.add(constants.LIFE_ORB)
+
+
 def process_battle_updates(battle: Battle):
     messages = parse_lines(battle.msg_list)
     check_speed_ranges(battle, messages)
@@ -2585,6 +2584,7 @@ def process_battle_updates(battle: Battle):
             check_choicescarf(battle, messages)
             damage_dealt = get_damage_dealt(battle, msg, messages[i + 1 :])
             if damage_dealt:
+                rule_out_life_orb(battle.opponent.active)
                 update_dataset_possibilities(battle, damage_dealt, "damage_dealt")
 
         elif isinstance(msg, Move):

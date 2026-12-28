@@ -2500,38 +2500,6 @@ class TestMove:
 
         assert not self.battle.opponent.active.can_have_choice_item
 
-    def test_sets_life_orb_as_impossible_if_damaging_move_is_used(self):
-        # if a damaging move is used, we no longer want to guess lifeorb as an item
-        split_msg = ["", "move", "p2a: Caterpie", "Tackle"]
-
-        move(self.battle, parse_as(protocol_messages.Move, split_msg))
-
-        assert constants.LIFE_ORB in self.battle.opponent.active.impossible_items
-
-    def test_does_not_set_can_life_orb_to_impossible_if_pokemon_could_have_sheerforce(
-        self,
-    ):
-        # mawile could have sheerforce
-        # we shouldn't set the lifeorb flag to False because sheerforce doesn't reveal lifeorb when a damaging move is used
-        self.battle.opponent.active.name = "mawile"
-        split_msg = ["", "move", "p2a: Mawile", "Tackle"]
-
-        move(self.battle, parse_as(protocol_messages.Move, split_msg))
-
-        assert constants.LIFE_ORB not in self.battle.opponent.active.impossible_items
-
-    def test_does_not_set_life_orb_to_impossible_if_pokemon_could_have_magic_guard(
-        self,
-    ):
-        # clefable could have magic guard
-        # we shouldn't set the lifeorb flag to False because magic guard doesn't reveal lifeorb when a damaging move is used
-        self.battle.opponent.active.name = "clefable"
-        split_msg = ["", "move", "p2a: Clefable", "Tackle"]
-
-        move(self.battle, parse_as(protocol_messages.Move, split_msg))
-
-        assert constants.LIFE_ORB not in self.battle.opponent.active.impossible_items
-
     def test_adds_normal_gem_to_impossible_items(self):
         split_msg = ["", "move", "p2a: Clefable", "Tackle"]
 
@@ -9956,3 +9924,102 @@ class TestAsyncUpdateBattle:
 
         assert True is result
         assert 2 == self.battle.rqid
+
+
+class TestRuleOutLifeOrb:
+    """Life orb reveals itself when the opponent's move does damage, so not seeing it rules it out"""
+
+    @pytest.fixture(autouse=True)
+    def _setup(self):
+        self.battle = Battle(None)
+        self.battle.generation = "gen9"
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.battle.user.active = Pokemon("pikachu", 100)
+        self.battle.opponent.active = Pokemon("caterpie", 100)
+        self.battle.user.last_selected_move = LastUsedMove("pikachu", "tackle", 0)
+        self.battle.mode = StandardBattleMode()
+
+    def life_orb_is_ruled_out(self, *messages):
+        self.battle.msg_list = list(messages)
+        process_battle_updates(self.battle)
+        return constants.LIFE_ORB in self.battle.opponent.active.impossible_items
+
+    def test_ruled_out_when_the_move_does_damage(self):
+        assert self.life_orb_is_ruled_out(
+            "|move|p2a: Caterpie|Tackle|p1a: Pikachu",
+            "|-damage|p1a: Pikachu|200/211",
+        )
+
+    @pytest.mark.parametrize(
+        "messages",
+        [
+            [
+                "|move|p2a: Caterpie|Tackle|p1a: Pikachu|[miss]",
+                "|-miss|p2a: Caterpie|p1a: Pikachu",
+            ],
+            [
+                "|move|p2a: Caterpie|Tackle|p1a: Pikachu",
+                "|-immune|p1a: Pikachu",
+            ],
+            [
+                "|move|p2a: Caterpie|Tackle|p1a: Pikachu",
+                "|-activate|p1a: Pikachu|move: Protect",
+            ],
+            [
+                "|move|p2a: Caterpie|Sucker Punch||[still]",
+                "|-fail|p2a: Caterpie",
+            ],
+            [
+                "|move|p2a: Caterpie|Tackle|p1: Pikachu|[notarget]",
+                "|-fail|p2a: Caterpie",
+            ],
+            [
+                "|move|p2a: Caterpie|Solar Beam||[still]",
+                "|-prepare|p2a: Caterpie|Solar Beam",
+            ],
+            # gen4 does not take recoil from hitting a substitute
+            [
+                "|move|p2a: Caterpie|Tackle|p1a: Pikachu",
+                "|-end|p1a: Pikachu|Substitute",
+            ],
+        ],
+        ids=[
+            "miss",
+            "immune",
+            "protect",
+            "failed",
+            "notarget",
+            "charging",
+            "substitute",
+        ],
+    )
+    def test_not_ruled_out_when_the_move_does_no_damage(self, messages):
+        assert not self.life_orb_is_ruled_out(
+            *messages,
+            # damage that did not come from the move
+            "|-damage|p1a: Pikachu|180/211 brn|[from] brn",
+        )
+
+    def test_not_ruled_out_by_the_bots_own_move(self):
+        assert not self.life_orb_is_ruled_out(
+            "|move|p1a: Pikachu|Tackle|p2a: Caterpie",
+            "|-damage|p2a: Caterpie|50/100",
+        )
+
+    def test_life_orb_is_set_when_it_reveals_itself(self):
+        self.life_orb_is_ruled_out(
+            "|move|p2a: Caterpie|Tackle|p1a: Pikachu",
+            "|-damage|p1a: Pikachu|200/211",
+            "|-damage|p2a: Caterpie|90/100|[from] item: Life Orb",
+        )
+        assert constants.LIFE_ORB == self.battle.opponent.active.item
+
+    # mawile could have sheer force and clefable magic guard, which both prevent the recoil
+    @pytest.mark.parametrize("name", ["mawile", "clefable"])
+    def test_not_ruled_out_when_its_ability_could_prevent_recoil(self, name):
+        self.battle.opponent.active = Pokemon(name, 100)
+        assert not self.life_orb_is_ruled_out(
+            "|move|p2a: {}|Tackle|p1a: Pikachu".format(name.title()),
+            "|-damage|p1a: Pikachu|200/211",
+        )
