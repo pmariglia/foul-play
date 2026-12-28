@@ -10165,6 +10165,14 @@ class TestRuleOutLeftovers:
     def test_not_ruled_out_at_full_hp(self):
         assert not self.leftovers_is_ruled_out()
 
+    def test_not_ruled_out_when_it_fainted(self):
+        assert not self.leftovers_is_ruled_out(
+            "|-damage|p2a: Caterpie|0 fnt", "|faint|p2a: Caterpie"
+        )
+        assert self.battle.opponent.active.impossible_items.isdisjoint(
+            {"flameorb", "toxicorb"}
+        )
+
     @pytest.mark.parametrize(
         "source",
         [
@@ -12231,6 +12239,19 @@ class TestRemainingFuzzerFindings:
         )
         assert self.battle.opponent.active.item is None
         assert self.battle.opponent.active.removed_item == "jabocaberry"
+
+    @pytest.mark.parametrize(
+        "fainted, ruled_out", [("p2a: Venusaur", False), ("p1a: Dusclops", True)]
+    )
+    def test_life_orb_when_a_pokemon_faints(self, fainted, ruled_out):
+        self.process(
+            "|move|p2a: Venusaur|Explosion|p1a: Dusclops",
+            "|-damage|p1a: Dusclops|1/284",
+            "|faint|{}".format(fainted),
+        )
+        assert ruled_out == (
+            constants.LIFE_ORB in self.battle.opponent.active.impossible_items
+        )
 
     def test_iron_ball_halves_speed(self):
         self.battle.user.active.stats[constants.SPEED] = 100

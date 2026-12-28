@@ -2959,6 +2959,7 @@ def upkeep(battle, _: Upkeep):
     # misty terrain prevents the status
     if (
         opp_pkmn.status is None
+        and opp_pkmn.hp > 0
         and battle.field != constants.Terrain.MISTY
         and not item_may_be_suppressed(battle, opp_pkmn)
     ):
@@ -3150,11 +3151,16 @@ def apply_message(battle: Battle, msg: Message):
         handler(battle, msg)
 
 
-def _forced_out_by_red_card(messages: list[Message]) -> bool:
-    """Whether the move that these messages came after made its user leave, before life orb's recoil"""
+def _left_before_life_orb_recoil(messages: list[Message], side_name: str) -> bool:
+    """
+    Whether the move that these messages came after made its user leave or faint before the recoil,
+    e.g. because of red card, explosion, or rocky helmet
+    """
     for msg in messages:
         if isinstance(msg, (Move, Switch, Upkeep)):
             return False
+        if isinstance(msg, Faint) and msg.pokemon.side == side_name:
+            return True
         if isinstance(msg, EndItem) and normalize_name(msg.item) == "redcard":
             return True
     return False
@@ -3397,7 +3403,8 @@ def rule_out_leftovers(pkmn: Pokemon):
     To be called at the end of a turn where leftovers and black sludge would have revealed themselves
     if the pokemon was missing hp
     """
-    if pkmn.hp < pkmn.max_hp:
+    # a pokemon that fainted does not heal. It may be revived later
+    if 0 < pkmn.hp < pkmn.max_hp:
         logger.info(
             "{} has less than maxhp during upkeep, no longer guessing leftovers or blacksludge".format(
                 pkmn.name
@@ -3428,7 +3435,9 @@ def process_battle_updates(battle: Battle):
                 rule_out_gem(battle.opponent.active, msg, messages[i + 1 :])
             damage_dealt = get_damage_dealt(battle, msg, messages[i + 1 :])
             if damage_dealt:
-                if item_works and not _forced_out_by_red_card(messages[i + 1 :]):
+                if item_works and not _left_before_life_orb_recoil(
+                    messages[i + 1 :], battle.opponent.name
+                ):
                     rule_out_life_orb(battle.opponent.active)
                 update_dataset_possibilities(battle, damage_dealt, "damage_dealt")
                 move_sticky_barb(battle, battle.opponent, damage_dealt.move)
