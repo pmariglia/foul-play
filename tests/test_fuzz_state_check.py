@@ -253,14 +253,16 @@ class TestUser:
         battle.user.active.stats[constants.ATTACK] = 310
         assert keys(battle, ps) == set()
 
-    def test_unknown_ability_is_only_allowed_while_transformed(
+    def test_unknown_ability_is_only_allowed_when_it_was_replaced(
         self, battle, ps, monkeypatch
     ):
         monkeypatch.setattr(FoulPlayConfig, "pokemon_format", "gen4ou")
         active = battle.user.active
         active.ability = None
+        assert "user tracked ability" in keys(battle, ps)
+        # by skill swap, or by transform
         active.original_ability = "limber"
-        assert "user ability" in keys(battle, ps)
+        assert "user ability" not in keys(battle, ps)
         ps["sides"]["p1"]["pokemon"][0]["transformed"] = True
         assert "user ability" not in keys(battle, ps)
         active.ability = "intimidate"
@@ -380,6 +382,8 @@ class TestStateChecker:
 )
 def test_unburden_without_the_ability(battle, ps, who, ability, is_mismatch):
     active = getattr(battle, who).active
+    active.item = None
+    ps["sides"]["p1" if who == "user" else "p2"]["pokemon"][0]["item"] = ""
     active.volatile_statuses.append("unburden")
     active.ability = ability
     assert is_mismatch == ("{} volatile unburden".format(who) in keys(battle, ps))
@@ -418,3 +422,76 @@ def test_pp_of_a_z_move_with_an_unknown_base(
     for name, used in zip(("tackle", "toxic"), pp_used):
         ps_moves[name]["pp"] = opponent.add_move(name).current_pp - used
     assert mismatch == ("opponent pp" in keys(battle, ps))
+
+
+def test_unburden_does_nothing_while_an_item_is_held(battle, ps):
+    battle.opponent.active.ability = "unburden"
+    ps["sides"]["p2"]["volatiles"]["unburden"] = {}
+    assert "opponent volatile unburden" not in keys(battle, ps)
+    ps["sides"]["p2"]["pokemon"][0]["item"] = ""
+    assert "opponent volatile unburden" in keys(battle, ps)
+
+
+@pytest.mark.parametrize("hp, is_mismatch", [(0, False), (100, True)])
+def test_disguised_zoroark_that_fainted(battle, ps, hp, is_mismatch):
+    ps["sides"]["p2"]["pokemon"][0] = ps_pokemon(
+        "zoroark", active=True, hp=hp, unknowable=True
+    )
+    assert is_mismatch == ("opponent active" in keys(battle, ps))
+
+
+@pytest.mark.parametrize(
+    "ability, ps_ability, is_mismatch",
+    [
+        ("truant", "truant", True),
+        (None, "truant", False),
+        # the volatile is left over
+        ("insomnia", "insomnia", False),
+    ],
+)
+def test_truant(battle, ps, ability, ps_ability, is_mismatch):
+    battle.opponent.active.ability = ability
+    ps["sides"]["p2"]["pokemon"][0]["ability"] = ps_ability
+    ps["sides"]["p2"]["volatiles"]["truant"] = {}
+    assert is_mismatch == ("opponent volatile truant" in keys(battle, ps))
+
+
+@pytest.mark.parametrize("counter, count", [(127, 1), (63.5, 2), (31.75, 3)])
+def test_gen2_protect_count(battle, ps, counter, count):
+    ps["gen"] = 2
+    ps["sides"]["p1"]["volatiles"]["stall"] = {"counter": counter}
+    battle.user.side_conditions[constants.PROTECT] = count
+    assert "user protect count" not in keys(battle, ps)
+    battle.user.side_conditions[constants.PROTECT] = count + 1
+    assert "user protect count" in keys(battle, ps)
+
+
+def test_gen2_toxic_count(battle, ps):
+    ps["gen"] = 2
+    active = ps["sides"]["p2"]["pokemon"][0]
+    active["status"] = "tox"
+    del active["toxicStage"]
+    ps["sides"]["p2"]["volatiles"]["residualdmg"] = {"counter": 2}
+    battle.opponent.active.status = constants.Status.TOXIC
+    assert keys(battle, ps) == {"opponent toxic count"}
+    battle.opponent.side_conditions[constants.TOXIC_COUNT] = 2
+    assert keys(battle, ps) == set()
+
+
+def test_toxic_count_of_a_pokemon_that_is_still_being_sent_out(battle, ps):
+    ps["sides"]["p2"]["pokemon"][0].update(status="tox", toxicStage=1)
+    battle.opponent.active.status = constants.Status.TOXIC
+    assert "opponent toxic count" in keys(battle, ps)
+    ps["requestState"] = "switch"
+    assert "opponent toxic count" not in keys(battle, ps)
+
+
+@pytest.mark.parametrize("off_by, is_mismatch", [(1, False), (2, True), (-1, True)])
+def test_pp_that_may_have_been_lost_to_unannounced_pressure(
+    battle, ps, off_by, is_mismatch
+):
+    # a waiting bot's request does not have the pp
+    move = battle.user.reserve[0].moves[0]
+    battle.opponent.active.maybe_pressured_moves.append(move)
+    move.current_pp += off_by
+    assert is_mismatch == ("user pp" in keys(battle, ps))

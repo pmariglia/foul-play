@@ -273,6 +273,8 @@ class Battler:
         self.last_used_move_is_over = False
         self.used_protect_this_turn = False
         self.toxic_orb_activated_this_turn = False
+        self.switched_in_this_turn = False
+        self.recharges_next_turn = False
         self.locked_move_continues = False
         self.wish = (0, 0)
         self.future_sight = (0, "")
@@ -768,6 +770,8 @@ class Pokemon:
         # the opposing moves that lost an extra pp to this pokemon's pressure since it switched in,
         # one entry for each pp
         self.pressured_moves = []
+        # the opposing pokemon's moves that lost one more pp if this pokemon turns out to have pressure
+        self.maybe_pressured_moves = []
         self.acted_since_switch_in = False
         self.zoroark_disguised_as = None
         # a copy of this pokemon from before it switched in, see `Battler.reveal_zoroark`

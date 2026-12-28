@@ -15,6 +15,7 @@ This cannot notice that foul-play failed to infer something, only that it inferr
 """
 
 import math
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from copy import deepcopy
@@ -38,12 +39,21 @@ IGNORED_PS_VOLATILES = {
     # these end with the turn, so they are only seen when a pokemon is replaced during it. Nothing can
     # attack into them anymore at that point
     *constants.PROTECT_VOLATILE_STATUSES,
+    *("beakblast", "counter", "focuspunch", "gem", "mirrorcoat", "pursuit"),
+    # gen7 bookkeeping for a poison type's toxic, which cannot miss
+    "toxic",
+    # gen2 bookkeeping for the damage of poison, compared as the toxic count
+    "residualdmg",
+    # they only matter to rollout, which poke-engine does not support
+    "defensecurl",
+    "rollout",
+    "autotomize",  # gen5 bookkeeping for the pokemon's weight
 }
 
 # volatiles only foul-play has
 IGNORED_FP_VOLATILES = {
     "typechange",  # the types themselves are compared
-    "autotomize",  # PS changes the pokemon's weight instead
+    "autotomize",  # poke-engine has no use for it
     # supreme overlord's counter, which PS keeps on the ability
     *("fallen{}".format(i) for i in range(1, 6)),
 }
@@ -129,12 +139,26 @@ def expected_volatiles(ps_side: dict) -> set[str]:
     if "mustrecharge" in volatiles:
         # recharging also uses up truant's turn, so foul-play already drops it
         volatiles.discard("truant")
+    if _active(ps_side)["ability"] != "truant":
+        # PS keeps it when the ability is replaced, but it does nothing then
+        volatiles.discard("truant")
     return volatiles
 
 
 def _active(ps_side: dict) -> dict:
     # PS keeps the active pokemon first
     return ps_side["pokemon"][0]
+
+
+def _protect_count(ps_side: dict, gen: int) -> int:
+    """How many times in a row the active pokemon has protected itself"""
+    if "stall" not in ps_side["volatiles"]:
+        return 0
+    counter = ps_side["volatiles"]["stall"].get("counter", 1)
+    if gen <= 2:
+        # the chance out of 255 that it works again: 127, and half of that for every use after it
+        return round(math.log2(254 / counter))
+    return round(math.log(counter, 2 if gen <= 5 else 3))
 
 
 def _compare_field(battle: Battle, ps: dict) -> Iterator[Mismatch]:
@@ -207,20 +231,22 @@ def _compare_side(
     if ps_active["hp"] == 0:
         return
 
+    # when a pokemon has to be replaced, one that was just sent out may still have its old counters
     if ps["requestState"] == "move":
-        stall = ps_side["volatiles"].get("stall", {}).get("counter", 1)
         yield from compare(
             "protect count",
             battler.side_conditions[constants.PROTECT],
-            round(math.log(stall, 2 if ps["gen"] <= 5 else 3)),
+            _protect_count(ps_side, ps["gen"]),
         )
-    # gen2 does not have the stage, it counts in a volatile instead
-    if ps_active["status"] == constants.Status.TOXIC and "toxicStage" in ps_active:
-        yield from compare(
-            "toxic count",
-            battler.side_conditions[constants.TOXIC_COUNT],
-            ps_active["toxicStage"],
-        )
+        if ps_active["status"] == constants.Status.TOXIC:
+            yield from compare(
+                "toxic count",
+                battler.side_conditions[constants.TOXIC_COUNT],
+                # gen2 does not have the stage, it counts in a volatile instead
+                ps_active["toxicStage"]
+                if "toxicStage" in ps_active
+                else ps_side["volatiles"].get("residualdmg", {}).get("counter", 0),
+            )
 
     for abbreviation, stat in constants.STAT_ABBREVIATION_LOOKUPS.items():
         yield from compare(
@@ -244,6 +270,13 @@ def _compare_side(
     if who == "opponent" and active.ability != "unburden":
         # added in case the unknown ability is unburden, it does nothing with another ability
         volatiles -= {"unburden"} - ps_volatiles
+    if ps_active["item"]:
+        # does nothing while an item is held, and starts again when that is lost
+        volatiles.discard("unburden")
+        ps_volatiles.discard("unburden")
+    if who == "opponent" and active.ability is None and active.name != "slaking":
+        # nothing shows that it will loaf around until it does so for the first time
+        ps_volatiles.discard("truant")
     for name in sorted(volatiles ^ ps_volatiles):
         yield from compare(
             "volatile {}".format(name), name in volatiles, name in ps_volatiles
@@ -277,7 +310,12 @@ def _compare_public_pokemon(
 
 
 def _compare_moves(
-    who: str, pkmn: Pokemon, ps_pkmn: dict, all_known: bool, pp_known: bool = True
+    who: str,
+    pkmn: Pokemon,
+    ps_pkmn: dict,
+    all_known: bool,
+    pp_known: bool = True,
+    maybe_pressured: Counter[str] = Counter(),
 ) -> Iterator[Mismatch]:
     moves = {
         _move_id(m.name): m.current_pp
@@ -306,6 +344,9 @@ def _compare_moves(
         if unattributed and moves[name] - ps_moves[name] in (1, 2):
             unattributed = False
             continue
+        # gen3 does not show pressure until the next request that has the pp of the moves
+        if 0 <= moves[name] - ps_moves[name] <= maybe_pressured[name]:
+            continue
         if moves[name] != ps_moves[name]:
             yield Mismatch(
                 "{} pp".format(who),
@@ -316,7 +357,12 @@ def _compare_moves(
 
 
 def _compare_user_pokemon(
-    who: str, pkmn: Pokemon, ps_pkmn: dict, own_stats: dict, locked_into_move: bool
+    who: str,
+    pkmn: Pokemon,
+    ps_pkmn: dict,
+    own_stats: dict,
+    locked_into_move: bool,
+    maybe_pressured: Counter[str],
 ) -> Iterator[Mismatch]:
     yield from _compare_public_pokemon(who, pkmn, ps_pkmn)
     if ps_pkmn["hp"] == 0:
@@ -332,7 +378,10 @@ def _compare_user_pokemon(
     )
     # gen1-6 requests do not have the current ability, so it is unknown after transforming into a
     # pokemon whose ability is unknown
-    if pkmn.ability is not None or not ps_pkmn["transformed"]:
+    # the same goes for gen4 skill swap
+    if pkmn.ability is not None or not (
+        ps_pkmn["transformed"] or pkmn.original_ability is not None
+    ):
         yield from compare(
             "ability", _none_if_empty(pkmn.ability), _none_if_empty(ps_pkmn["ability"])
         )
@@ -350,6 +399,7 @@ def _compare_user_pokemon(
         ps_pkmn,
         all_known=not locked_into_move,
         pp_known=not locked_into_move,
+        maybe_pressured=maybe_pressured,
     )
 
 
@@ -436,6 +486,11 @@ def _compare_user(battle: Battle, ps: dict, side: str, other: str):
     team = zip(
         [battle.user.active, *battle.user.reserve], [battler.active, *battler.reserve]
     )
+    maybe_pressured_moves = [
+        m
+        for p in [battle.opponent.active, *battle.opponent.reserve]
+        for m in p.maybe_pressured_moves
+    ]
     for tracked, pkmn in team:
         # `index` is the pokemon's position in the request, which is PS's order
         ps_pkmn = ps["sides"][side]["pokemon"][pkmn.index - 1]
@@ -445,6 +500,11 @@ def _compare_user(battle: Battle, ps: dict, side: str, other: str):
             ps_pkmn,
             own_stats=battle.request.side.pokemon[pkmn.index - 1].stats,
             locked_into_move=active_is_locked and pkmn is battler.active,
+            maybe_pressured=Counter(
+                _move_id(m.name)
+                for m in maybe_pressured_moves
+                if any(m is own for own in tracked.moves)
+            ),
         )
 
         # the request hides mistakes in what was tracked from the protocol messages, but
@@ -466,7 +526,7 @@ def _compare_user(battle: Battle, ps: dict, side: str, other: str):
             if (
                 name == "ability"
                 and foul_play is None
-                and ps_pkmn["transformed"]
+                and (ps_pkmn["transformed"] or tracked.original_ability is not None)
                 and battle.request.side.pokemon[pkmn.index - 1].ability is None
             ):
                 # gen1-6 requests do not have the current ability, see `_compare_user_pokemon`
@@ -485,7 +545,11 @@ def _compare_opponent(battle: Battle, ps: dict, side: str, other: str):
     team = ps["sides"][side]["pokemon"]
     looks_like = team[ps["sides"][side]["looksLike"]]
     # foul-play may have worked out which pokemon is behind the disguise
-    if not any(_is_same_pokemon(battler.active, p) for p in (looks_like, ps_active)):
+    if ps_active["hp"] == 0 and ps_active["unknowable"]:
+        # it fainted while it was disguised, e.g. from poison: only its replacement shows that
+        # something was wrong, by being the pokemon that seemed to have fainted
+        pass
+    elif not any(_is_same_pokemon(battler.active, p) for p in (looks_like, ps_active)):
         yield Mismatch(
             "opponent active", "", battler.active.name, ps_active["species"][0]
         )

@@ -9,6 +9,7 @@ from fp.data import all_move_json
 from fp.data import pokedex
 from fp.battle.state import Pokemon, Battle
 from fp.battle.state import LastUsedMove
+from fp.battle.state import Move as PokemonMove
 from fp.search.poke_engine_helpers import poke_engine_get_damage_rolls
 from fp.battle.helpers import (
     normalize_name,
@@ -149,6 +150,72 @@ def rule_out_lum_berry(pkmn, other_pkmn):
         "{} is statused or confused, no longer guessing lumberry".format(pkmn.name)
     )
     pkmn.impossible_items.add("lumberry")
+
+
+def replace_ability(pkmn, ability: str | None, replaced_ability: str | None):
+    """To be called when a pokemon has another ability until it switches out"""
+    logger.info(
+        "{}'s ability was changed from {} to {}".format(
+            pkmn.name, replaced_ability, ability
+        )
+    )
+    # it may have been replaced before
+    if pkmn.original_ability is None:
+        pkmn.original_ability = replaced_ability
+    pkmn.ability = ability
+    if ability != "truant" and "truant" in pkmn.volatile_statuses:
+        remove_volatile(pkmn, "truant")
+
+
+def swap_abilities(pkmn, other_pkmn, announced: list[str]):
+    """`announced` has the new abilities of `pkmn` and `other_pkmn`. gen3/gen4 do not show them"""
+    if len(announced) == 2 and all(announced):
+        other_ability, ability = (normalize_name(a) for a in announced)
+    else:
+        ability, other_ability = pkmn.ability, other_pkmn.ability
+
+    # when a pokemon's own ability is unknown it cannot be given back when the pokemon switches out,
+    # so it is left unknown
+    if ability is not None:
+        replace_ability(pkmn, other_ability, ability)
+    if other_ability is not None:
+        replace_ability(other_pkmn, ability, other_ability)
+
+
+def loafs_around(pkmn) -> bool:
+    """Whether truant makes this pokemon skip every other turn"""
+    return constants.GASTRO_ACID not in pkmn.volatile_statuses and (
+        pkmn.ability == "truant" or (pkmn.ability is None and pkmn.name == "slaking")
+    )
+
+
+def tried_to_move_with_truant(battle, pkmn):
+    if (
+        not battle.gen.truant_alternates_end_of_turn
+        and loafs_around(pkmn)
+        and "truant" not in pkmn.volatile_statuses
+    ):
+        logger.info("Adding 'truant' to {}'s volatiles".format(pkmn.name))
+        pkmn.volatile_statuses.append("truant")
+
+
+def alternate_truant_at_end_of_turn(battle, side):
+    pkmn = side.active
+    recharges_next_turn = side.recharges_next_turn
+    side.recharges_next_turn = False
+    if (
+        not battle.gen.truant_alternates_end_of_turn
+        or pkmn.hp <= 0
+        or not loafs_around(pkmn)
+    ):
+        return
+    if "truant" in pkmn.volatile_statuses:
+        logger.info("{} does not loaf around next turn".format(pkmn.name))
+        remove_volatile(pkmn, "truant")
+    # recharging takes the place of loafing around
+    elif not side.switched_in_this_turn and not recharges_next_turn:
+        logger.info("{} loafs around next turn".format(pkmn.name))
+        pkmn.volatile_statuses.append("truant")
 
 
 def remove_destiny_bond(pkmn):
@@ -361,6 +428,13 @@ def switch_or_drag(battle, msg: Switch):
                 logger.info("Shed tailing, preserving substitute")
                 switch_keep_volatiles.append(constants.SUBSTITUTE)
 
+        if (
+            battle.gen.toxic_becomes_poison_on_switch_out
+            and side.active.status == constants.Status.TOXIC
+        ):
+            logger.info("{}'s toxic turned into poison".format(side.active.name))
+            side.active.status = constants.Status.POISON
+
         # gen5 rest turns are reset upon switching
         if (
             battle.gen.rest_turns_reset_on_switch
@@ -531,6 +605,12 @@ def switch_or_drag(battle, msg: Switch):
         side.reserve.append(side.active)
 
     side.active = pkmn
+    side.switched_in_this_turn = True
+    side.recharges_next_turn = False
+
+    if battle.gen.truant_starts_on_switch_in and battle.turn and loafs_around(pkmn):
+        logger.info("{} loafs around first".format(pkmn.name))
+        pkmn.volatile_statuses.append("truant")
 
     # zacian-crowned is technically still zacian before switching in for the first time
     # this is handled by set-prediction for the opponent, but for the bot's pkmn we
@@ -541,7 +621,15 @@ def switch_or_drag(battle, msg: Switch):
 
     for ability in ABILITIES_REVEALED_ON_SWITCH_IN:
         if not battle.gen.pressure_revealed_on_switch_in and ability == "pressure":
-            # gen3 pressure is not revealed on switch-in
+            # gen3 pressure is not revealed on switch-in, but some pokemon always have it.
+            # hidden abilities do not exist yet
+            abilities = {
+                normalize_name(a)
+                for slot, a in pokedex[pkmn.name][constants.ABILITIES].items()
+                if slot != "H"
+            }
+            if pkmn.ability is None and abilities == {"pressure"}:
+                reveal_unannounced_pressure(pkmn)
             continue
 
         if ability == "intimidate" and (
@@ -770,6 +858,7 @@ def _heal_or_damage(battle, msg: Heal | Damage):
 
     if kwargs.is_from(constants.CONFUSION):
         remove_destiny_bond(pkmn)
+        tried_to_move_with_truant(battle, pkmn)
 
     # gen 1 if you are trapping the opponent and hit yourself in confusion, the opponent is released
     if (
@@ -835,10 +924,17 @@ TARGETS_UNAFFECTED_BY_PRESSURE = {
 
 
 def _pressure_applies(pkmn, opposing_pkmn, move_name: str) -> bool:
+    return (
+        opposing_pkmn is not None
+        and opposing_pkmn.ability == "pressure"
+        and _would_be_pressured(pkmn, opposing_pkmn, move_name)
+    )
+
+
+def _would_be_pressured(pkmn, opposing_pkmn, move_name: str) -> bool:
+    """Whether the move loses one more pp if `opposing_pkmn` has pressure"""
     if (
-        opposing_pkmn is None
-        or opposing_pkmn.ability != "pressure"
-        or opposing_pkmn.hp <= 0
+        opposing_pkmn.hp <= 0
         or constants.GASTRO_ACID in opposing_pkmn.volatile_statuses
         or pkmn.ability == "neutralizinggas"
     ):
@@ -868,6 +964,78 @@ def _decrement_pp_for_pressure(opposing_pkmn, move_object):
     move_object.current_pp -= 1
     # this is undone if `opposing_pkmn` turns out to be a zoroark in disguise
     opposing_pkmn.pressured_moves.append(move_object)
+
+
+def _remember_unannounced_pressure(battle, side, opposing_pkmn, move_object, move_name):
+    """
+    gen3 does not announce pressure, but the pp that the bot's move lost shows it.
+    See `resolve_unannounced_pressure`
+    """
+    if (
+        not battle.gen.pressure_revealed_on_switch_in
+        and side is battle.user
+        and opposing_pkmn is not None
+        and opposing_pkmn.ability is None
+        and "pressure" not in opposing_pkmn.impossible_abilities
+        and could_have_ability(opposing_pkmn, "pressure")
+        and move_object.current_pp > 0
+        and _would_be_pressured(side.active, opposing_pkmn, move_name)
+    ):
+        opposing_pkmn.maybe_pressured_moves.append(move_object)
+
+
+def reveal_unannounced_pressure(pkmn):
+    logger.info("{} has pressure".format(pkmn.name))
+    pkmn.ability = "pressure"
+    for move_object in pkmn.maybe_pressured_moves:
+        _decrement_pp_for_pressure(pkmn, move_object)
+    pkmn.maybe_pressured_moves.clear()
+
+
+def resolve_unannounced_pressure(battle):
+    """Compares the pp of the active pokemon's moves to a request that describes the same moment"""
+    active_request = battle.request.active_pokemon_request
+    if active_request is None or battle.user.active is None:
+        return
+
+    opposing_pkmn = [
+        p
+        for p in (battle.opponent.active, *battle.opponent.reserve)
+        if p is not None and p.maybe_pressured_moves
+    ]
+    for request_move in active_request.moves:
+        move_object = battle.user.active.get_move(request_move.id)
+        # a pokemon that is locked into a move only has that move, without its pp
+        if move_object is None or request_move.pp is None:
+            continue
+        candidates = [
+            p
+            for p in opposing_pkmn
+            if any(m is move_object for m in p.maybe_pressured_moves)
+        ]
+        if len(candidates) != 1:
+            continue
+        if request_move.pp < move_object.current_pp:
+            reveal_unannounced_pressure(candidates[0])
+        elif request_move.pp == move_object.current_pp:
+            logger.info("{} does not have pressure".format(candidates[0].name))
+            candidates[0].impossible_abilities.add("pressure")
+            candidates[0].maybe_pressured_moves.clear()
+
+
+def _continues_locked_move(battle, side, pkmn, move_name: str) -> bool:
+    """gen2 does not show that a pokemon did not choose its move, so it has to be worked out"""
+    if battle.gen.locked_move_is_marked or side.last_used_move.move != move_name:
+        return False
+    return (
+        constants.LOCKED_MOVE in pkmn.volatile_statuses
+        or pkmn.volatile_status_durations["rollout"] > 0
+        # the second turn of e.g. solar beam
+        or (
+            move_name in pkmn.volatile_statuses
+            and bool(all_move_json.get(move_name, {}).get("flags", {}).get("charge"))
+        )
+    )
 
 
 def move(battle, msg: Move):
@@ -983,6 +1151,10 @@ def move(battle, msg: Move):
                 )
             )
             _decrement_pp_for_pressure(opposing_pkmn, calling_move)
+        elif calling_move is not None:
+            _remember_unannounced_pressure(
+                battle, side, opposing_pkmn, calling_move, move_name
+            )
 
     if from_sleeptalk:
         move_object = pkmn.get_move(move_name)
@@ -1003,6 +1175,8 @@ def move(battle, msg: Move):
         return
 
     remove_destiny_bond(pkmn)
+    # |move|p1a: Slaking|Earthquake|p2a: Heatran
+    tried_to_move_with_truant(battle, pkmn)
 
     # glaive rush's drawback ends silently when the pokemon next tries to move
     if constants.GLAIVE_RUSH in pkmn.volatile_statuses:
@@ -1027,6 +1201,10 @@ def move(battle, msg: Move):
                 pkmn.name, pkmn.volatile_status_durations[constants.TAUNT]
             )
         )
+
+    continues_locked_move = kwargs.is_from(
+        constants.LOCKED_MOVE
+    ) or _continues_locked_move(battle, side, pkmn, move_name)
 
     # remove volatile status if they have it
     # this is for preparation moves like Phantom Force
@@ -1075,15 +1253,15 @@ def move(battle, msg: Move):
 
     # a move that locks the pokemon into it only uses pp on the turn that it was selected
     # e.g. outrage, or the second turn of solar beam
-    if (
-        used_move is not None
-        and move_object is not None
-        and not kwargs.is_from(constants.LOCKED_MOVE)
-    ):
+    if used_move is not None and move_object is not None and not continues_locked_move:
         move_object.current_pp -= 1
         if _pressure_applies(pkmn, opposing_pkmn, move_name):
             logger.info("{}'s {} is affected by pressure".format(pkmn.name, move_name))
             _decrement_pp_for_pressure(opposing_pkmn, move_object)
+        else:
+            _remember_unannounced_pressure(
+                battle, side, opposing_pkmn, move_object, move_name
+            )
 
     # if this pokemon used two different moves without switching,
     # set a flag to signify that it cannot have a choice item
@@ -1157,12 +1335,6 @@ def move(battle, msg: Move):
 
     if move_name == "batonpass":
         side.baton_passing = True
-
-    # |move|p1a: Slaking|Earthquake|p2a: Heatran
-    if pkmn.ability == "truant" or pkmn.name == "slaking":
-        if "truant" not in pkmn.volatile_statuses:
-            logger.info("Adding 'truant' to {}'s volatiles".format(pkmn.name))
-            pkmn.volatile_statuses.append("truant")
 
 
 def setboost(battle, msg: SetBoost):
@@ -1307,6 +1479,11 @@ def activate(battle, msg: Activate):
         logger.info("{} has the item {}".format(pkmn.name, item))
         pkmn.item = item
 
+    # gen5+: |-activate|p1a: Dusclops|Skill Swap|Overgrow|Pressure|[of] p2a: Venusaur
+    # gen3/gen4: |-activate|p1a: Dusclops|Skill Swap|||[of] p2a: Venusaur
+    if effect.id == "skillswap":
+        swap_abilities(pkmn, other_pkmn, msg.args)
+
     if effect.kind == EffectKind.ABILITY:
         ability = effect.id
         logger.info("Setting {}'s ability to {}".format(pkmn.name, ability))
@@ -1320,13 +1497,7 @@ def activate(battle, msg: Activate):
         if ability in ["mummy", "lingeringaroma"]:
             # |-activate|p2a: Cofagrigus|ability: Mummy|p1a: Garchomp|[ability] Rough Skin
             original_ability = normalize_name(kwargs.get("ability"))
-            other_pkmn.ability = ability
-            other_pkmn.original_ability = original_ability
-            logger.info(
-                "{}'s ability was changed from {} to {}".format(
-                    other_pkmn.name, original_ability, ability
-                )
-            )
+            replace_ability(other_pkmn, ability, original_ability)
 
     elif effect.kind == EffectKind.ITEM and "consumed" not in kwargs:
         item = effect.id
@@ -1469,7 +1640,12 @@ def start_volatile_status(battle, msg: Start):
     if volatile_status == constants.CONFUSION:
         if not battle.gen.berries_wait_for_forced_switches:
             rule_out_lum_berry(pkmn, battle.other_side(side).active)
-        if "fatigue" in kwargs:
+        # gen2: |-start|p1a: Snorlax|confusion|[silent]
+        if "fatigue" in kwargs or (
+            not battle.gen.locked_move_is_marked
+            and "silent" in kwargs
+            and constants.LOCKED_MOVE in pkmn.volatile_statuses
+        ):
             logger.info(
                 "{} got confused from fatigue, removing lockedmove from volatile statuses".format(
                     pkmn.name
@@ -1920,6 +2096,15 @@ def set_item(battle, msg: Item):
     # if we inferred an item but the item was overwritten, unset this flag
     side.active.item_inferred = False
 
+    # gen2 thief does not have an `-enditem` either
+    # |-item|p2a: Delibird|Leftovers|[from] move: Thief|[of] p1a: Dewgong
+    if (
+        kwargs.is_from("thief", EffectKind.MOVE)
+        and kwargs.of is not None
+        and battle.side(kwargs.of.side).active.item is not None
+    ):
+        _remove_active_item(battle.side(kwargs.of.side), item)
+
     # magician takes the item without an `-enditem` for the pokemon it was taken from
     # |-item|p1a: Hoopa|Silk Scarf|[from] ability: Magician|[of] p2a: Ambipom
     if kwargs.is_from("magician", EffectKind.ABILITY) and kwargs.of is not None:
@@ -2011,18 +2196,26 @@ def update_ability(battle, msg: Ability):
     ability = normalize_name(msg.ability)
     kwargs = msg.kwargs
 
-    if kwargs.from_ is not None and kwargs.from_.kind == EffectKind.ABILITY:
+    if (
+        kwargs.from_ is not None
+        and kwargs.from_.kind in (EffectKind.ABILITY, EffectKind.MOVE)
+        and msg.args
+    ):
         # |-ability|p2a: Porygon2|Levitate|Trace|[from] ability: Trace|[of] p1a: Claydol
-        original_ability = normalize_name(msg.args[0])
-        logger.info(
-            "Setting {}'s original ability to {}".format(
-                side.active.name, original_ability
-            )
-        )
-        side.active.original_ability = original_ability
+        # |-ability|p2a: Venusaur|Insomnia|Overgrow|[from] move: Worry Seed
+        replace_ability(side.active, ability, normalize_name(msg.args[0]))
+
+        # it starts to loaf around next turn if it has moved already
+        if (
+            ability == "truant"
+            and not side.switched_in_this_turn
+            and side.last_used_move.turn == battle.turn
+            and "truant" not in side.active.volatile_statuses
+        ):
+            side.active.volatile_statuses.append("truant")
 
         if (
-            kwargs.from_.id == "trace"
+            kwargs.from_.id in ("trace", "roleplay", "entrainment")
             and kwargs.of is not None
             and kwargs.of.side == other_side.name
         ):
@@ -2239,6 +2432,8 @@ def mustrecharge(battle, msg: MustRecharge):
     else:
         side = battle.user
 
+    side.recharges_next_turn = True
+
     # Truant and mustrecharge together means that you only recharge next turn
     if "truant" in side.active.volatile_statuses:
         logger.info(
@@ -2261,6 +2456,7 @@ def cant(battle, msg: Cant):
         turn=battle.turn,
     )
     side.active.acted_since_switch_in = True
+    side.active.volatile_status_durations["rollout"] = 0
 
     # a dance copied by dancer can be stopped too, e.g. by sleep
     side.dancer_activated = False
@@ -2293,10 +2489,27 @@ def cant(battle, msg: Cant):
                 side.active.name
             )
         )
-        remove_volatile(side.active, "truant")
+        # it is still there when truant alternates at the end of the turn
+        if not battle.gen.truant_alternates_end_of_turn:
+            remove_volatile(side.active, "truant")
+        if side.active.ability is None:
+            side.active.ability = "truant"
+
+    # sleep, freeze and recharging stop the pokemon before truant is checked
+    # |cant|p1a: Slaking|par
+    elif reason.id not in ("recharge", constants.Status.SLEEP, constants.Status.FROZEN):
+        tried_to_move_with_truant(battle, side.active)
 
     # |cant|p2a: Tauros|recharge
     if reason.id == "recharge":
+        if (
+            battle.gen.truant_alternates_end_of_turn
+            and loafs_around(side.active)
+            and "truant" not in side.active.volatile_statuses
+        ):
+            # it was left out because recharging took its place, and it ends with this turn
+            side.active.volatile_statuses.append("truant")
+
         logger.info(
             "{} got 'cant' from recharge, removing mustrecharge volatile".format(
                 side.active.name
@@ -2370,6 +2583,7 @@ def cant(battle, msg: Cant):
 
 MAX_TOXIC_COUNT = 15
 MAX_LOCKED_MOVE_TURNS = 3
+ROLLOUT_TURNS = 5
 
 
 def upkeep(battle, _: Upkeep):
@@ -2580,6 +2794,8 @@ def upkeep(battle, _: Upkeep):
             )
         side.toxic_orb_activated_this_turn = False
 
+        alternate_truant_at_end_of_turn(battle, side)
+
     if battle.user.wish[0] > 0:
         battle.user.wish = (battle.user.wish[0] - 1, battle.user.wish[1])
         logger.info("Decrementing wish to {} for the bot".format(battle.user.wish[0]))
@@ -2655,7 +2871,13 @@ def transform(battle, msg: Transform):
     side.active.types = deepcopy(transformed_into.types)
     side.active.boosts = deepcopy(transformed_into.boosts)
 
-    for mv in side.active.moves:
+    for index, mv in enumerate(side.active.moves):
+        if (
+            mv.name.startswith(constants.HIDDEN_POWER)
+            and not battle.gen.transform_copies_hidden_power_type
+        ):
+            # the bot learns the type of its own from the request
+            side.active.moves[index] = mv = PokemonMove(constants.HIDDEN_POWER)
         mv.set_copied_pp()
 
     kwargs = msg.kwargs
@@ -2669,6 +2891,8 @@ def transform(battle, msg: Transform):
 
 def turn(battle, msg: Turn):
     battle.turn = msg.number
+    battle.user.switched_in_this_turn = False
+    battle.opponent.switched_in_this_turn = False
 
     if battle.gen.berries_wait_for_forced_switches:
         for side in (battle.user, battle.opponent):
@@ -2714,6 +2938,7 @@ def update_battle(battle: Battle, msg: str):
             request(battle, parsed)
             process_battle_updates(battle)
             # the request describes the battle after the messages that came before it
+            resolve_unannounced_pressure(battle)
             battle.user.sync_active_from_request(battle.request)
             return not battle.wait
         else:
@@ -2904,6 +3129,17 @@ def update_locked_move(battle: Battle, msg: Move, messages: list[Message]):
         # the pokemon chose this move, so its previous lock is over. That is not always announced:
         # the confusion it causes is not shown for a pokemon that is confused already
         remove_locked_move(pkmn)
+
+    # gen2 rollout goes on for 5 turns as long as it hits. Later generations mark it like outrage
+    if not battle.gen.locked_move_is_marked:
+        turns = pkmn.volatile_status_durations["rollout"]
+        rolls_on = (
+            msg.move_id == "rollout"
+            and msg.kwargs.from_ is None
+            and turns < ROLLOUT_TURNS - 1
+            and not _move_was_unsuccessful(msg, messages)
+        )
+        pkmn.volatile_status_durations["rollout"] = turns + 1 if rolls_on else 0
 
     move_self = all_move_json.get(msg.move_id, {}).get(constants.SELF) or {}
     if move_self.get(constants.VOLATILE_STATUS) != constants.LOCKED_MOVE:

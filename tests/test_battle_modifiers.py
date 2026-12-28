@@ -5,6 +5,7 @@ import pytest
 import asyncio
 import json
 from collections import defaultdict
+from types import SimpleNamespace
 
 from fp import constants
 from fp.config import FoulPlayConfig
@@ -28,6 +29,7 @@ from fp.battle.helpers import normalize_name
 
 from fp.battle.request import Request
 from fp.battle.state import Battle
+from fp.battle.protocol import resolve_unannounced_pressure
 from fp.battle.state import Pokemon
 from fp.battle.state import Move
 from fp.battle.state import LastUsedMove
@@ -11618,6 +11620,288 @@ class TestZoroarkInTeamFormats:
     def test_battle_factory(self):
         # its datasets are complete and there are no usage stats
         assert "zoroarkhisui" == self.use_shadow_ball(BattleFactoryMode(), {})
+
+
+class TestReplacedAbilitiesTruantAndOlderGenerations:
+    @pytest.fixture(autouse=True)
+    def _setup(self, monkeypatch):
+        self.monkeypatch = monkeypatch
+        self.battle = Battle(None)
+        self.battle.mode = StandardBattleMode()
+        self.battle.turn = 5
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.battle.user.active = Pokemon("dusclops", 100)
+        self.battle.user.active.ability = "pressure"
+        self.battle.user.reserve = [Pokemon("weedle", 100)]
+        self.battle.opponent.active = Pokemon("venusaur", 100)
+        self.battle.opponent.reserve = [Pokemon("slaking", 100)]
+        self.battle.user.last_selected_move = LastUsedMove("dusclops", "tackle", 0)
+        self.set_generation("gen5")
+
+    def set_generation(self, generation):
+        self.battle.generation = generation
+        self.monkeypatch.setattr(
+            FoulPlayConfig, "pokemon_format", generation + "randombattle"
+        )
+
+    def process(self, *messages):
+        self.battle.msg_list = list(messages)
+        process_battle_updates(self.battle)
+
+    @pytest.mark.parametrize("generation", ["gen5", "gen9"])
+    def test_skill_swap(self, generation):
+        self.set_generation(generation)
+        self.process(
+            "|move|p1a: Dusclops|Skill Swap|p2a: Venusaur",
+            "|-activate|p1a: Dusclops|Skill Swap|Overgrow|Pressure|[of] p2a: Venusaur",
+        )
+        assert self.battle.user.active.ability == "overgrow"
+        assert self.battle.user.active.original_ability == "pressure"
+        assert self.battle.opponent.active.ability == "pressure"
+        venusaur = self.battle.opponent.active
+        self.process("|switch|p2a: Slaking|Slaking, M|100/100")
+        assert venusaur.ability == "overgrow"
+
+    def test_unannounced_skill_swap(self):
+        self.set_generation("gen4")
+        self.process(
+            "|move|p1a: Dusclops|Skill Swap|p2a: Venusaur",
+            "|-activate|p1a: Dusclops|Skill Swap|||[of] p2a: Venusaur",
+        )
+        assert self.battle.user.active.ability is None
+        assert self.battle.user.active.original_ability == "pressure"
+        # it could not be given its own ability back
+        assert self.battle.opponent.active.ability is None
+
+    @pytest.mark.parametrize(
+        "message, ability, user_ability",
+        [
+            (
+                "|-ability|p2a: Venusaur|Insomnia|Overgrow|[from] move: Worry Seed",
+                "insomnia",
+                "pressure",
+            ),
+            (
+                "|-ability|p2a: Venusaur|Simple|Overgrow|[from] move: Simple Beam",
+                "simple",
+                "pressure",
+            ),
+            (
+                "|-ability|p2a: Venusaur|Pressure|Overgrow|[from] move: Entrainment|[of] p1a: Dusclops",
+                "pressure",
+                "pressure",
+            ),
+        ],
+    )
+    def test_ability_replaced_by_move(self, message, ability, user_ability):
+        venusaur = self.battle.opponent.active
+        self.process(message)
+        assert venusaur.ability == ability
+        assert venusaur.original_ability == "overgrow"
+        assert self.battle.user.active.ability == user_ability
+        self.process("|switch|p2a: Slaking|Slaking, M|100/100")
+        assert venusaur.ability == "overgrow"
+
+    def test_ability_that_is_replaced_twice(self):
+        venusaur = self.battle.opponent.active
+        self.process(
+            "|-ability|p2a: Venusaur|Insomnia|Overgrow|[from] move: Worry Seed",
+            "|-ability|p2a: Venusaur|Simple|Insomnia|[from] move: Simple Beam",
+            "|switch|p2a: Slaking|Slaking, M|100/100",
+        )
+        assert venusaur.ability == "overgrow"
+
+    def slaking_is_out(self, generation):
+        self.set_generation(generation)
+        self.battle.opponent.active, self.battle.opponent.reserve = (
+            Pokemon("slaking", 100),
+            [],
+        )
+        return self.battle.opponent.active
+
+    @pytest.mark.parametrize("generation", ["gen3", "gen4", "gen5", "gen9"])
+    def test_loafs_after_moving(self, generation):
+        slaking = self.slaking_is_out(generation)
+        self.process(
+            "|move|p2a: Slaking|Earthquake|p1a: Dusclops", "|upkeep", "|turn|6"
+        )
+        assert "truant" in slaking.volatile_statuses
+        self.process("|cant|p2a: Slaking|ability: Truant", "|upkeep", "|turn|7")
+        assert "truant" not in slaking.volatile_statuses
+
+    @pytest.mark.parametrize(
+        "generation, reason, loafs",
+        [
+            ("gen4", "par", True),
+            ("gen4", "slp", True),
+            ("gen5", "par", True),
+            ("gen5", "flinch", True),
+            # it was stopped before truant had a say
+            ("gen5", "slp", False),
+            ("gen5", "frz", False),
+        ],
+    )
+    def test_loafs_after_it_could_not_move(self, generation, reason, loafs):
+        slaking = self.slaking_is_out(generation)
+        self.process("|cant|p2a: Slaking|" + reason, "|upkeep", "|turn|6")
+        assert loafs == ("truant" in slaking.volatile_statuses)
+
+    def test_loafs_after_hitting_itself_in_confusion(self):
+        slaking = self.slaking_is_out("gen6")
+        self.process(
+            "|-activate|p2a: Slaking|confusion",
+            "|-damage|p2a: Slaking|80/100|[from] confusion",
+        )
+        assert "truant" in slaking.volatile_statuses
+
+    @pytest.mark.parametrize("generation", ["gen3", "gen4", "gen5"])
+    def test_does_not_loaf_after_switching_in(self, generation):
+        self.set_generation(generation)
+        self.process("|switch|p2a: Slaking|Slaking, M|100/100", "|upkeep", "|turn|6")
+        assert "truant" not in self.battle.opponent.active.volatile_statuses
+
+    @pytest.mark.parametrize("generation, loafs", [("gen3", True), ("gen4", False)])
+    def test_sent_out_after_the_end_of_the_turn(self, generation, loafs):
+        self.set_generation(generation)
+        self.process("|upkeep", "|switch|p2a: Slaking|Slaking, M|100/100", "|turn|6")
+        slaking = self.battle.opponent.active
+        assert loafs == ("truant" in slaking.volatile_statuses)
+
+    @pytest.mark.parametrize("generation", ["gen4", "gen5"])
+    def test_recharging_takes_the_place_of_loafing(self, generation):
+        slaking = self.slaking_is_out(generation)
+        self.process(
+            "|move|p2a: Slaking|Giga Impact|p1a: Dusclops",
+            "|-mustrecharge|p2a: Slaking",
+            "|upkeep",
+            "|turn|6",
+        )
+        assert "truant" not in slaking.volatile_statuses
+        self.process("|cant|p2a: Slaking|recharge", "|upkeep", "|turn|7")
+        assert "truant" not in slaking.volatile_statuses
+
+    def test_does_not_loaf_without_truant(self):
+        slaking = self.slaking_is_out("gen6")
+        self.process(
+            "|move|p2a: Slaking|Earthquake|p1a: Dusclops",
+            "|-ability|p2a: Slaking|Insomnia|Truant|[from] move: Worry Seed",
+        )
+        assert "truant" not in slaking.volatile_statuses
+        self.process("|move|p2a: Slaking|Earthquake|p1a: Dusclops")
+        assert "truant" not in slaking.volatile_statuses
+
+    @pytest.mark.parametrize(
+        "generation, name", [("gen4", "hiddenpowerfire70"), ("gen5", "hiddenpower")]
+    )
+    def test_ditto_copies_hidden_power(self, generation, name):
+        self.set_generation(generation)
+        self.battle.opponent.active = Pokemon("ditto", 100)
+        self.battle.user.active.moves = [Move("hiddenpowerfire70"), Move("rest")]
+        self.process("|-transform|p2a: Ditto|p1a: Dusclops")
+        assert [m.name for m in self.battle.opponent.active.moves] == [name, "rest"]
+        assert self.battle.opponent.active.moves[0].current_pp == 5
+        assert self.battle.user.active.moves[0].name == "hiddenpowerfire70"
+
+    @pytest.mark.parametrize(
+        "generation, status",
+        [("gen2", constants.Status.POISON), ("gen3", constants.Status.TOXIC)],
+    )
+    def test_toxic_after_switching_out(self, generation, status):
+        self.set_generation(generation)
+        venusaur = self.battle.opponent.active
+        venusaur.status = constants.Status.TOXIC
+        self.process("|switch|p2a: Slaking|Slaking, M|100/100")
+        assert venusaur.status == status
+
+    def test_gen2_thief(self):
+        self.set_generation("gen2")
+        self.battle.user.active.item = "leftovers"
+        self.process(
+            "|-item|p2a: Venusaur|Leftovers|[from] move: Thief|[of] p1a: Dusclops"
+        )
+        assert self.battle.user.active.item is None
+        assert self.battle.opponent.active.item == "leftovers"
+
+    def gen2_pp_used(self, move_name, *turns):
+        self.set_generation("gen2")
+        self.battle.user.active.ability = None
+        for messages in turns:
+            self.process(*messages, "|upkeep")
+        move = self.battle.opponent.active.get_move(move_name)
+        return move.max_pp - move.current_pp
+
+    def test_gen2_two_turn_move_uses_pp_once(self):
+        assert 1 == self.gen2_pp_used(
+            "solarbeam",
+            [
+                "|move|p2a: Venusaur|Solar Beam||[still]",
+                "|-prepare|p2a: Venusaur|Solar Beam",
+            ],
+            ["|move|p2a: Venusaur|Solar Beam|p1a: Dusclops"],
+        )
+
+    def test_gen2_outrage_uses_pp_once(self):
+        turn = ["|move|p2a: Venusaur|Outrage|p1a: Dusclops"]
+        assert 1 == self.gen2_pp_used("outrage", turn, turn)
+
+    @pytest.mark.parametrize(
+        "turns, used",
+        [
+            (["hit"] * 5, 1),
+            (["hit"] * 6, 2),
+            (["hit", "miss", "hit"], 2),
+            (["hit", "par", "hit"], 2),
+        ],
+    )
+    def test_gen2_rollout(self, turns, used):
+        messages = {
+            "hit": ["|move|p2a: Venusaur|Rollout|p1a: Dusclops"],
+            "miss": [
+                "|move|p2a: Venusaur|Rollout|p1a: Dusclops|[miss]",
+                "|-miss|p2a: Venusaur",
+            ],
+            "par": ["|cant|p2a: Venusaur|par"],
+        }
+        assert used == self.gen2_pp_used("rollout", *(messages[t] for t in turns))
+
+    def use_tackle_against(self, name, pp_in_request):
+        self.set_generation("gen3")
+        self.battle.user.active.moves = [Move("tackle")]
+        self.battle.opponent.active = Pokemon(name, 100)
+        self.process("|move|p1a: Dusclops|Tackle|p2a: Opponent")
+        self.battle.request = SimpleNamespace(
+            active_pokemon_request=SimpleNamespace(
+                moves=[SimpleNamespace(id="tackle", pp=pp_in_request)]
+            )
+        )
+        resolve_unannounced_pressure(self.battle)
+        return self.battle.user.active.moves[0], self.battle.opponent.active
+
+    def test_gen3_pressure_is_seen_in_the_pp(self):
+        tackle, aerodactyl = self.use_tackle_against("aerodactyl", 54)
+        assert tackle.current_pp == 54
+        assert aerodactyl.ability == "pressure"
+
+    def test_gen3_pressure_is_ruled_out_by_the_pp(self):
+        tackle, aerodactyl = self.use_tackle_against("aerodactyl", 55)
+        assert tackle.current_pp == 55
+        assert aerodactyl.ability is None
+        assert "pressure" in aerodactyl.impossible_abilities
+
+    def test_gen3_pressure_of_a_pokemon_that_cannot_have_it(self):
+        _, venusaur = self.use_tackle_against("venusaur", 54)
+        assert venusaur.ability is None
+
+    @pytest.mark.parametrize(
+        "species, ability",
+        [("Zapdos", "pressure"), ("Aerodactyl", None), ("Venusaur", None)],
+    )
+    def test_gen3_pokemon_that_always_has_pressure(self, species, ability):
+        self.set_generation("gen3")
+        self.battle.opponent.reserve = [Pokemon(species.lower(), 100)]
+        self.process("|switch|p2a: {0}|{0}|100/100".format(species))
+        assert self.battle.opponent.active.ability == ability
 
 
 class TestTrapped:

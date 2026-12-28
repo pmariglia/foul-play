@@ -78,6 +78,17 @@ class GenerationMechanics:
     # gen3 does not announce pressure on switch-in
     pressure_revealed_on_switch_in: bool = True
 
+    # whether truant alternates at the end of every turn, instead of when the pokemon tries to move
+    truant_alternates_end_of_turn: bool = False
+    # gen3 a pokemon with truant loafs first if it was sent out after the end of the turn
+    truant_starts_on_switch_in: bool = False
+
+    # from gen5 on a transformed pokemon's hidden power keeps the type of the pokemon itself
+    transform_copies_hidden_power_type: bool = False
+
+    # gen1/gen2 a badly poisoned pokemon is only poisoned after switching out
+    toxic_becomes_poison_on_switch_out: bool = False
+
     # gen5 rest turns are reset upon switching
     rest_turns_reset_on_switch: bool = False
 
@@ -144,6 +155,8 @@ GEN5 = replace(
 )
 GEN4 = replace(
     GEN5,
+    truant_alternates_end_of_turn=True,
+    transform_copies_hidden_power_type=True,
     has_team_preview=False,
     rest_turns_reset_on_switch=False,
     taunt_duration_increments_end_of_turn=True,
@@ -156,12 +169,14 @@ GEN4 = replace(
 )
 GEN3 = replace(
     GEN4,
+    truant_starts_on_switch_in=True,
     choice_scarf_exists=False,
     pressure_revealed_on_switch_in=False,
     tracks_consecutive_sleep_talks=True,
 )
 GEN2 = replace(
     GEN3,
+    toxic_becomes_poison_on_switch_out=True,
     max_pp=_gen_1_2_max_pp,
     toxic_count_increments_end_of_turn=False,
     locked_move_is_marked=False,
