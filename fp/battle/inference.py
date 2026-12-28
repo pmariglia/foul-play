@@ -722,8 +722,30 @@ def _do_check(
         logger.info(f"{actual_damage_dealt=}")
         return
 
+    if not indicies_to_remove:
+        return
+
+    battle.ruled_out_sets.remember(possibilites)
     for i in reversed(indicies_to_remove):
         possibilites.pop(i)
+
+
+def restore_sets_proven_by_moves(battle):
+    """
+    Ruling out a set by its damage is a guess, but the moves the opponent used are certain: if no
+    remaining set has them, the sets that do are possible after all
+    """
+    active = battle.opponent.active
+    if battle.ruled_out_sets.is_empty() or active is None:
+        return
+
+    possibilities, _, allow_emptying = battle.mode.dataset_possibilities(battle)
+    # these fall back to other data when no set is left
+    if allow_emptying:
+        return
+    battle.ruled_out_sets.restore_if_none_fit(
+        possibilities, lambda s: s.pkmn_moveset.makes_sense_on_pkmn(active)
+    )
 
 
 def _terastallized_low_base_power_move(battle, attacker, move_name) -> bool:
@@ -895,6 +917,7 @@ def update_dataset_possibilities(
         get_pkmn_set=lambda p: p.pkmn_set,  # full sets: PredictedPokemonSet
         allow_emptying=allow_emptying,
     )
+    restore_sets_proven_by_moves(battle)
 
     if smogon_possibilities is not None:
         _do_check(

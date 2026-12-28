@@ -7,6 +7,7 @@ import json
 from collections import defaultdict
 
 from fp import constants
+from fp.config import FoulPlayConfig
 from fp.format_spec import FormatSpec
 from fp.modes.base import _switch_active_with_zoroark_from_reserves
 from fp.modes.battle_factory import BattleFactoryMode
@@ -10444,7 +10445,7 @@ class TestRevealZoroark:
                 )
             else:
                 _switch_active_with_zoroark_from_reserves(
-                    self.battle.opponent, self.zoroark
+                    self.battle, self.battle.opponent, self.zoroark
                 )
             assert self.battle.opponent.active is self.zoroark
             assert 1 == sum(p is self.garchomp for p in self.battle.opponent.reserve)
@@ -11146,6 +11147,133 @@ class TestPpAndUltraBurst:
         )
         expected = float("inf") if bursts else 200
         assert expected == self.battle.opponent.active.speed_range.max
+
+
+class TestRuledOutSets:
+    SWITCH = "|switch|p2a: Purugly|Purugly, L89, F|100/100"
+
+    @pytest.fixture(autouse=True)
+    def _setup(self, monkeypatch):
+        self.battle = Battle(None)
+        monkeypatch.setattr(FoulPlayConfig, "pokemon_format", "gen5randombattle")
+        self.battle.mode = RandomBattleMode()
+        self.battle.generation = "gen5"
+        self.battle.mode.datasets.initialize(
+            FormatSpec.from_format_string("gen5randombattle")
+        )
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.battle.user.active = Pokemon("beartic", 88)
+        self.battle.user.last_selected_move = LastUsedMove("beartic", "icebeam", 0)
+        self.battle.user.active.ability = "swiftswim"
+        self.battle.user.active.item = "leftovers"
+        self.battle.user.active.add_move("icebeam")
+        self.battle.opponent.active = Pokemon("caterpie", 100)
+        self.battle.opponent.reserve = [Pokemon("purugly", 89)]
+        self.process(self.SWITCH)
+
+    def process(self, *messages):
+        self.battle.msg_list = list(messages)
+        process_battle_updates(self.battle)
+
+    @property
+    def sets(self):
+        return self.battle.mode.datasets.get_pkmn_sets_from_pkmn_name(
+            Pokemon("purugly", 89)
+        )
+
+    def rule_out(self, condition):
+        """Like the damage checks do"""
+        self.battle.ruled_out_sets.remember(self.sets)
+        self.sets[:] = [s for s in self.sets if not condition(s)]
+        assert self.sets
+
+    @staticmethod
+    def has_uturn(pkmn_set):
+        return "uturn" in pkmn_set.pkmn_moveset.moves
+
+    def test_damage_dealt_to_a_disguised_zoroark(self):
+        before = list(self.sets)
+        self.process(
+            "|move|p1a: Beartic|Ice Beam|p2a: Purugly",
+            "|-damage|p2a: Purugly|60/100",
+        )
+        # too much for its sets with thick fat
+        assert {"defiant"} == {s.pkmn_set.ability for s in self.sets}
+
+        self.process("|replace|p2a: Zoroark|Zoroark, L81, F")
+        assert before == self.sets
+
+    def test_damage_ruled_out_the_sets_with_a_move_that_is_used_later(self):
+        max_hp = int(self.battle.user.active.max_hp)
+        self.process(
+            "|move|p2a: Purugly|Return|p1a: Beartic",
+            "|-damage|p1a: Beartic|{}/{}".format(max_hp - 160, max_hp),
+        )
+        assert self.sets
+        assert not any(self.has_uturn(s) for s in self.sets)
+
+        self.process("|move|p2a: Purugly|U-turn|p1a: Beartic")
+        assert any(self.has_uturn(s) for s in self.sets)
+        assert self.battle.mode.get_all_remaining_sets(self.battle.opponent.active)
+
+    def test_zoroark_reveal_restores_the_sets_of_its_disguise(self):
+        before = list(self.sets)
+        self.rule_out(self.has_uturn)
+        assert len(self.sets) < len(before)
+
+        self.process(
+            "|replace|p2a: Zoroark|Zoroark, L81, F",
+            "|-end|p2a: Zoroark|Illusion",
+        )
+        assert before == self.sets
+
+    def test_inferred_zoroark_restores_the_sets_of_its_disguise(self):
+        before = list(self.sets)
+        self.rule_out(self.has_uturn)
+
+        self.process("|move|p2a: Purugly|Dark Pulse|p1a: Beartic")
+        assert "zoroark" == self.battle.opponent.active.name
+        assert before == self.sets
+
+    def test_sets_ruled_out_before_the_disguise_stay_ruled_out(self):
+        self.rule_out(self.has_uturn)
+        without_uturn = list(self.sets)
+        self.process("|switch|p2a: Caterpie|Caterpie, L100, F|100/100")
+        self.process(self.SWITCH)
+        self.rule_out(lambda s: s is without_uturn[0])
+
+        self.process("|replace|p2a: Zoroark|Zoroark, L81, F")
+        assert without_uturn == self.sets
+
+    def test_move_that_no_remaining_set_has(self):
+        before = list(self.sets)
+        self.rule_out(self.has_uturn)
+        self.process("|move|p2a: Purugly|U-turn|p1a: Beartic")
+
+        assert "purugly" == self.battle.opponent.active.name
+        # in the same order, and still without any other set that was ruled out
+        assert before == self.sets
+
+    def test_only_sets_with_every_known_move_are_restored(self):
+        before = list(self.sets)
+        others = [s for s in before if not self.has_uturn(s)]
+        ruled_out_other = others[0]
+        self.rule_out(lambda s: self.has_uturn(s) or s is ruled_out_other)
+        self.process("|move|p2a: Purugly|U-turn|p1a: Beartic")
+        assert not any(s is ruled_out_other for s in self.sets)
+        assert len(before) - 1 == len(self.sets)
+
+    def test_nothing_is_restored_while_a_remaining_set_fits(self):
+        with_uturn = [s for s in self.sets if self.has_uturn(s)]
+        assert len(with_uturn) > 1
+        self.rule_out(lambda s: s is with_uturn[0])
+        remaining = list(self.sets)
+        self.process("|move|p2a: Purugly|U-turn|p1a: Beartic")
+        assert remaining == self.sets
+
+    def test_battle_copies_share_the_record(self):
+        assert deepcopy(self.battle).ruled_out_sets is self.battle.ruled_out_sets
 
 
 class TestTrapped:

@@ -159,7 +159,7 @@ class RandomBattleMode(BattleMode):
                         pkmn.name, move_name, actual_zoroark.name
                     )
                 )
-                _switch_active_with_zoroark_from_reserves(side, actual_zoroark)
+                _switch_active_with_zoroark_from_reserves(battle, side, actual_zoroark)
 
                 # the rest of this function uses `pkmn`, so we need to set it to the correct pkmn
                 pkmn = actual_zoroark
@@ -221,7 +221,7 @@ class RandomBattleMode(BattleMode):
                     actual_zoroark.name,
                 )
             )
-            _switch_active_with_zoroark_from_reserves(side, actual_zoroark)
+            _switch_active_with_zoroark_from_reserves(battle, side, actual_zoroark)
 
     def assume_spread_for_speed_check(self, battle, battle_copy):
         evs = ",".join(str(ev) for ev in random_battles_evs())

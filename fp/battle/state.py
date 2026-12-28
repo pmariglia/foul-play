@@ -9,6 +9,7 @@ from math import ceil
 from fp.data import all_move_json
 from fp.data import pokedex
 
+from fp.battle.ruled_out_sets import RuledOutSets
 from fp.battle.helpers import (
     possible_hidden_power_types,
     random_battles_evs,
@@ -95,6 +96,7 @@ class Battle:
 
         self.battle_type = None
         self.mode = None
+        self.ruled_out_sets = RuledOutSets()
         self.pokemon_format = ""
         self.generation = None
         self.time_remaining = None

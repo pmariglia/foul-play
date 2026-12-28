@@ -151,7 +151,9 @@ class StandardBattleMode(BattleMode):
                     pkmn.name, move_name, zoroark_from_reserves.name
                 )
             )
-            _switch_active_with_zoroark_from_reserves(side, zoroark_from_reserves)
+            _switch_active_with_zoroark_from_reserves(
+                battle, side, zoroark_from_reserves
+            )
 
             # the rest of this function uses `pkmn`, so we need to set it to the correct pkmn
             pkmn = zoroark_from_reserves

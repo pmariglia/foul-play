@@ -78,6 +78,7 @@ from fp.battle.inference import check_opponent_hiddenpower
 from fp.battle.inference import check_choicescarf
 from fp.battle.inference import get_damage_dealt
 from fp.battle.inference import get_used_move_id
+from fp.battle.inference import restore_sets_proven_by_moves
 from fp.battle.inference import update_dataset_possibilities
 from fp.battle.inference import check_heavydutyboots
 from fp.battle.inference import could_have_ability
@@ -477,6 +478,7 @@ def switch_or_drag(battle, msg: Switch):
     if side is battle.opponent:
         # this could be a zoroark in disguise
         pkmn.remember_before_switch_in()
+        battle.ruled_out_sets.opponent_switched_in()
         pkmn.status = condition.status
 
         new_hp_percentage = condition.fraction
@@ -2039,6 +2041,7 @@ def illusion_end(battle, msg: Replace):
                 zoroark = pkmn
                 break
         side.reveal_zoroark(zoroark)
+        battle.ruled_out_sets.undo_since_switch_in()
 
     elif side is battle.opponent and side.active.name in ["zoroark", "zoroarkhisui"]:
         # zoroark was inferred before its illusion ended, but the guess of which zoroark
@@ -2915,6 +2918,7 @@ def process_battle_updates(battle: Battle):
             if msg.move_id == constants.HIDDEN_POWER:
                 check_opponent_hiddenpower(battle, messages[i + 1])
             check_choicescarf(battle, messages)
+            restore_sets_proven_by_moves(battle)
             damage_dealt = get_damage_dealt(battle, msg, messages[i + 1 :])
             if damage_dealt:
                 rule_out_life_orb(battle.opponent.active)

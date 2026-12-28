@@ -68,7 +68,9 @@ class BattleFactoryMode(StandardBattleMode):
                     zoroark_from_reserves.name,
                 )
             )
-            _switch_active_with_zoroark_from_reserves(side, zoroark_from_reserves)
+            _switch_active_with_zoroark_from_reserves(
+                battle, side, zoroark_from_reserves
+            )
 
     def dataset_possibilities(self, battle):
         possibilites = self.team_datasets.get_pkmn_sets_from_pkmn_name(

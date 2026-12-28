@@ -351,7 +351,7 @@ async def get_first_request(ps_websocket_client: PSWebsocketClient, battle: Batt
 
 
 def _switch_active_with_zoroark_from_reserves(
-    opponent_side: Battler, zoroark_from_reserves: Pokemon
+    battle: Battle, opponent_side: Battler, zoroark_from_reserves: Pokemon
 ):
     """
     This is called when we are 100% sure that the opponent's active pkmn is a zoroark
@@ -362,4 +362,5 @@ def _switch_active_with_zoroark_from_reserves(
     """
     disguised_as = opponent_side.active.name
     opponent_side.reveal_zoroark(zoroark_from_reserves)
+    battle.ruled_out_sets.undo_since_switch_in()
     zoroark_from_reserves.zoroark_disguised_as = disguised_as
