@@ -56,6 +56,9 @@ class GenerationMechanics:
     # gen3/gen4 a berry is only eaten after the pokemon that have to be replaced were replaced
     berries_wait_for_forced_switches: bool = False
 
+    # gen3/gen4 intimidate is not announced if the opposing pokemon has a substitute
+    substitute_hides_intimidate: bool = False
+
     # whether the pokemon that baton pass is used on is trapped if the user was
     baton_pass_passes_trapped: bool = False
     # whether a pokemon stays trapped when the pokemon that trapped it uses baton pass
@@ -138,6 +141,7 @@ GEN4 = replace(
     simple_doubles_effective_stages=True,
     baton_pass_keeps_opponent_trapped=True,
     berries_wait_for_forced_switches=True,
+    substitute_hides_intimidate=True,
     locked_move_ends_at_end_of_turn=True,
 )
 GEN3 = replace(

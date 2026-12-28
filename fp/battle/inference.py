@@ -41,6 +41,8 @@ from fp.battle.protocol_messages import (
 
 logger = logging.getLogger(__name__)
 
+WEATHER_SPEED_ABILITIES = {"swiftswim", "chlorophyll", "sandrush", "slushrush"}
+
 # effects that can change turn order irrespective of speed
 TURN_ORDER_ACTIVATIONS = {"quickclaw", "quickdraw", "custapberry"}
 
@@ -87,6 +89,7 @@ def _turn_order_is_unreliable(battle, messages: list[Message]) -> bool:
         neutralizing_gas_is_active(battle)
         or gastro_acid_is_active(battle)
         or ditto_is_active(battle)
+        or bots_weather_speed_is_uncertain(battle)
     ):
         return True
 
@@ -169,6 +172,23 @@ def gastro_acid_is_active(battle):
     )
 
 
+def bots_weather_speed_is_uncertain(battle):
+    """
+    Whether the weather may or may not boost the bot's speed, because the opponent's unknown ability
+    could be suppressing it. gen3/gen4 do not announce cloud nine and air lock
+    """
+    return (
+        battle.effective_weather is not None
+        and battle.user.active is not None
+        and battle.user.active.ability in WEATHER_SPEED_ABILITIES
+        and battle.opponent.active is not None
+        and any(
+            could_have_ability(battle.opponent.active, a)
+            for a in constants.WEATHER_SUPPRESSING_ABILITIES
+        )
+    )
+
+
 def ditto_is_active(battle):
     # ditto's speed is unreliable: quick powder doubles it before it transforms,
     # and transforming replaces its stats, so turn order says nothing useful about it
@@ -182,19 +202,19 @@ def can_have_speed_modified(battle, pokemon):
     return (
         (pokemon.item is None and could_ever_have_ability(pokemon, "unburden"))
         or (
-            battle.weather in constants.RAINY_WEATHERS
+            battle.effective_weather in constants.RAINY_WEATHERS
             and could_have_ability(pokemon, "swiftswim")
         )
         or (
-            battle.weather in constants.SUNNY_WEATHERS
+            battle.effective_weather in constants.SUNNY_WEATHERS
             and could_have_ability(pokemon, "chlorophyll")
         )
         or (
-            battle.weather == constants.Weather.SAND
+            battle.effective_weather == constants.Weather.SAND
             and could_have_ability(pokemon, "sandrush")
         )
         or (
-            battle.weather in constants.HAIL_OR_SNOW
+            battle.effective_weather in constants.HAIL_OR_SNOW
             and could_have_ability(pokemon, "slushrush")
         )
         or (

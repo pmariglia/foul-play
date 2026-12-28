@@ -110,6 +110,19 @@ class Battle:
     def gen(self) -> GenerationMechanics:
         return generation_mechanics(self.generation)
 
+    @property
+    def effective_weather(self):
+        """The weather if it has an effect: it does nothing while cloud nine or air lock is active"""
+        for side in (self.user, self.opponent):
+            if (
+                side.active is not None
+                and side.active.hp > 0
+                and side.active.ability in constants.WEATHER_SUPPRESSING_ABILITIES
+                and constants.GASTRO_ACID not in side.active.volatile_statuses
+            ):
+                return None
+        return self.weather
+
     def side(self, side_id: str) -> "Battler":
         return self.user if side_id == self.user.name else self.opponent
 
@@ -151,22 +164,22 @@ class Battle:
         boosted_speed = battler.active.calculate_boosted_stats()[constants.SPEED]
 
         if (
-            self.weather in constants.SUNNY_WEATHERS
+            self.effective_weather in constants.SUNNY_WEATHERS
             and battler.active.ability == "chlorophyll"
         ):
             boosted_speed *= 2
         elif (
-            self.weather in constants.RAINY_WEATHERS
+            self.effective_weather in constants.RAINY_WEATHERS
             and battler.active.ability == "swiftswim"
         ):
             boosted_speed *= 2
         elif (
-            self.weather == constants.Weather.SAND
+            self.effective_weather == constants.Weather.SAND
             and battler.active.ability == "sandrush"
         ):
             boosted_speed *= 2
         elif (
-            self.weather in constants.HAIL_OR_SNOW
+            self.effective_weather in constants.HAIL_OR_SNOW
             and battler.active.ability == "slushrush"
         ):
             boosted_speed *= 2

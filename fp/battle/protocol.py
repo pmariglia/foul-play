@@ -512,6 +512,17 @@ def switch_or_drag(battle, msg: Switch):
             continue
 
         if (
+            ability == "intimidate"
+            and battle.gen.substitute_hides_intimidate
+            and (
+                constants.SUBSTITUTE in other_side.active.volatile_statuses
+                # nor if this u-turn broke the substitute
+                or kwargs.is_from("uturn")
+            )
+        ):
+            continue
+
+        if (
             (
                 ability == "sandstream"
                 and battle.weather

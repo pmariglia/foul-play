@@ -11481,3 +11481,73 @@ class TestWrongItemAndSpeedGuesses:
         self.battle.opponent.active = Pokemon("garchomp", 100)
         self.process("|turn|2")
         assert "lumberry" not in self.battle.opponent.active.impossible_items
+
+    @pytest.mark.parametrize(
+        "generation, substitute, source, ruled_out",
+        [
+            ("gen3", True, "", False),
+            ("gen4", True, "", False),
+            ("gen4", False, "", True),
+            ("gen4", False, "|[from] U-turn", False),
+            ("gen5", True, "", True),
+            ("gen5", False, "|[from] U-turn", True),
+        ],
+    )
+    def test_intimidate_against_a_substitute(
+        self, generation, substitute, source, ruled_out
+    ):
+        self.battle.generation = generation
+        if substitute:
+            self.battle.user.active.volatile_statuses.append(constants.SUBSTITUTE)
+        self.battle.opponent.active = Pokemon("caterpie", 100)
+        self.battle.opponent.reserve = [Pokemon("masquerain", 100)]
+        self.process(
+            "|switch|p2a: Masquerain|Masquerain, L100, F|100/100{}".format(source)
+        )
+        assert ruled_out == (
+            "intimidate" in self.battle.opponent.active.impossible_abilities
+        )
+
+    def _outsped_in_rain(self, name, generation, ability):
+        self.battle.generation = generation
+        self.battle.weather = constants.Weather.RAIN
+        kingdra = Pokemon("kingdra", 100)
+        kingdra.ability = "swiftswim"
+        self.battle.user.active = kingdra
+        self.battle.user.last_selected_move = LastUsedMove("kingdra", "waterfall", 0)
+        opponent = Pokemon(name, 100)
+        opponent.ability = ability
+        self.battle.opponent.active = opponent
+        self.process(
+            "|move|p2a: Opponent|Hydro Pump|p1a: Kingdra|[miss]",
+            "|move|p1a: Kingdra|Waterfall|p2a: Opponent",
+        )
+        return opponent.speed_range.min / kingdra.stats[constants.SPEED]
+
+    @pytest.mark.parametrize(
+        "name, ability, multiplier",
+        [
+            ("golduck", "cloudnine", 1),
+            ("golduck", "damp", 2),
+            # it could be either, so nothing can be learned
+            ("lickilicky", None, 0),
+            ("garchomp", None, 2),
+        ],
+    )
+    @pytest.mark.parametrize("generation", ["gen4", "gen5"])
+    def test_min_speed_when_weather_may_be_suppressed(
+        self, generation, name, ability, multiplier
+    ):
+        assert multiplier == self._outsped_in_rain(name, generation, ability)
+
+    def test_suppressed_cloud_nine_does_not_suppress_the_weather(self):
+        self.battle.weather = constants.Weather.RAIN
+        golduck = Pokemon("golduck", 100)
+        golduck.ability = "cloudnine"
+        self.battle.opponent.active = golduck
+        assert self.battle.effective_weather is None
+        golduck.volatile_statuses.append(constants.GASTRO_ACID)
+        assert constants.Weather.RAIN == self.battle.effective_weather
+        golduck.volatile_statuses.clear()
+        golduck.hp = 0
+        assert constants.Weather.RAIN == self.battle.effective_weather
