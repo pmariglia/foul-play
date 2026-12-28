@@ -1877,6 +1877,48 @@ class TestMove:
         assert [] == self.battle.opponent.reserve[0].moves
         assert {} == dict(self.battle.opponent.reserve[0].boosts)
 
+    def test_corrects_wrongly_guessed_zoroark_that_is_still_active(self):
+        self.battle.mode = RandomBattleMode()
+        self.battle.generation = "gen9"
+        self.battle.mode.datasets.initialize(
+            FormatSpec.from_format_string("gen9randombattle")
+        )
+        gyarados = Pokemon("gyarados", 79)
+        self.battle.opponent.active = gyarados
+        self.battle.opponent.reserve = []
+        self.battle.user.last_selected_move = LastUsedMove("weedle", "tackle", 0)
+
+        def use(move_name):
+            self.battle.msg_list = ["|move|p2a: Gyarados|{}|".format(move_name)]
+            process_battle_updates(self.battle)
+
+        # both can have this one
+        use("Nasty Plot")
+        zoroark = self.battle.opponent.active
+        assert zoroark.name == "zoroarkhisui"
+
+        use("Sludge Bomb")
+        assert self.battle.opponent.active is zoroark
+        assert zoroark.name == "zoroark"
+        assert zoroark.types == ["dark"]
+        assert zoroark.zoroark_disguised_as == "gyarados"
+        assert [m.name for m in zoroark.moves] == ["nastyplot", "sludgebomb"]
+        # the wrong guess does not stay behind
+        assert self.battle.opponent.reserve == [gyarados]
+
+        self.battle.msg_list = [
+            "|replace|p2a: Zoroark|Zoroark, L83, M",
+            "|faint|p2a: Zoroark",
+        ]
+        process_battle_updates(self.battle)
+        # a revealed zoroark is not a guess anymore
+        zoroark.hp = 1
+        use("Poltergeist")
+        assert self.battle.opponent.active is zoroark
+        assert zoroark.name == "zoroark"
+        assert zoroark.level == 83
+        assert self.battle.opponent.reserve == [gyarados]
+
     def test_infer_zoroark_corrects_wrongly_guessed_zoroarkhisui_in_reserves(
         self,
     ):

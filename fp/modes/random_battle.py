@@ -91,6 +91,24 @@ class RandomBattleMode(BattleMode):
     def get_all_remaining_sets(self, pkmn):
         return self.datasets.get_all_remaining_sets(pkmn)
 
+    def _correct_guessed_zoroark(self, zoroark: Pokemon, move_name: str) -> bool:
+        """Turn a guessed zoroark into the other forme if only that one can have all of its moves"""
+        other_forme = Pokemon(
+            "zoroark" if zoroark.name == "zoroarkhisui" else "zoroarkhisui", 100
+        )
+        if other_forme.name not in self.datasets.pkmn_sets:
+            return False
+
+        other_forme_moves = self.datasets.get_all_possible_moves(other_forme)
+        if move_name not in other_forme_moves or any(
+            m.name not in other_forme_moves for m in zoroark.moves
+        ):
+            return False
+
+        other_forme.level = self.datasets.predicted_level(other_forme)
+        _correct_zoroark_details(zoroark, other_forme)
+        return True
+
     def check_zoroark_from_move(
         self, battle, side, pkmn, msg: Move, move_name: str, zoroark_from_reserves
     ):
@@ -103,6 +121,12 @@ class RandomBattleMode(BattleMode):
             and move_name not in self.datasets.get_all_possible_moves(pkmn)
             and msg.kwargs.from_ is None
         ):
+            if pkmn.name in ("zoroark", "zoroarkhisui"):
+                # it is on the field already, there is no other one to find
+                if pkmn.zoroark_disguised_as is not None:
+                    self._correct_guessed_zoroark(pkmn, move_name)
+                return pkmn
+
             actual_zoroark = None
             zoroark_hisui = Pokemon("zoroarkhisui", 100)
             zoroark_regular = Pokemon("zoroark", 100)
@@ -117,21 +141,8 @@ class RandomBattleMode(BattleMode):
             # this will trigger if the _previously_ guessed zoroark was the wrong forme
             # correct that bad guess here
             elif zoroark_from_reserves is not None:
-                other_forme = (
-                    zoroark_regular
-                    if zoroark_from_reserves.name == zoroark_hisui.name
-                    else zoroark_hisui
-                )
-                if other_forme.name in self.datasets.pkmn_sets:
-                    other_forme_moves = self.datasets.get_all_possible_moves(
-                        other_forme
-                    )
-                    if move_name in other_forme_moves and all(
-                        m.name in other_forme_moves for m in zoroark_from_reserves.moves
-                    ):
-                        other_forme.level = self.datasets.predicted_level(other_forme)
-                        _correct_zoroark_details(zoroark_from_reserves, other_forme)
-                        actual_zoroark = zoroark_from_reserves
+                if self._correct_guessed_zoroark(zoroark_from_reserves, move_name):
+                    actual_zoroark = zoroark_from_reserves
 
             elif (
                 battle.gen.has_team_preview
