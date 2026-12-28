@@ -189,6 +189,8 @@ YAWN = "yawn"
 PARTIALLY_TRAPPED = "partiallytrapped"
 
 PROTECT_VOLATILE_STATUSES = [PROTECT, BANEFUL_BUNKER, SPIKY_SHIELD, SILK_TRAP, ENDURE]
+# moves that make the next protect less likely to work
+STALLING_MOVES = PROTECT_VOLATILE_STATUSES + ["quickguard", "wideguard"]
 
 
 # non-volatile statuses

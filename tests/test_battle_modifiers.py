@@ -5095,13 +5095,13 @@ class TestSingleTurn:
         split_msg = ["", "-singleturn", "p2a: Caterpie", "Protect"]
         singleturn(self.battle, parse_as(protocol_messages.SingleTurn, split_msg))
 
-        assert 2 == self.battle.opponent.side_conditions[constants.PROTECT]
+        assert 1 == self.battle.opponent.side_conditions[constants.PROTECT]
 
     def test_sets_protect_side_condition_when_endure_is_used(self):
         split_msg = ["", "-singleturn", "p2a: Caterpie", "Endure"]
         singleturn(self.battle, parse_as(protocol_messages.SingleTurn, split_msg))
 
-        assert 2 == self.battle.opponent.side_conditions[constants.PROTECT]
+        assert 1 == self.battle.opponent.side_conditions[constants.PROTECT]
 
     def test_does_not_set_for_non_protect_move(self):
         split_msg = ["", "-singleturn", "p2a: Caterpie", "Roost"]
@@ -5113,13 +5113,13 @@ class TestSingleTurn:
         split_msg = ["", "-singleturn", "p1a: Weedle", "Protect"]
         singleturn(self.battle, parse_as(protocol_messages.SingleTurn, split_msg))
 
-        assert 2 == self.battle.user.side_conditions[constants.PROTECT]
+        assert 1 == self.battle.user.side_conditions[constants.PROTECT]
 
     def test_sets_protect_side_condition_when_prefixed_by_move(self):
         split_msg = ["", "-singleturn", "p2a: Caterpie", "move: Protect"]
         singleturn(self.battle, parse_as(protocol_messages.SingleTurn, split_msg))
 
-        assert 2 == self.battle.opponent.side_conditions[constants.PROTECT]
+        assert 1 == self.battle.opponent.side_conditions[constants.PROTECT]
 
 
 class TestTransform:
@@ -10533,3 +10533,67 @@ class TestRevealZoroark:
         assert 10 == self.garchomp.get_move("earthquake").current_pp
         move_ = self.zoroark.get_move("earthquake")
         assert move_.max_pp - 2 == move_.current_pp
+
+
+class TestProtectCount:
+    PROTECT = ["|move|p2a: Umbreon|Protect||", "|-singleturn|p2a: Umbreon|Protect"]
+    FAILED_PROTECT = ["|move|p2a: Umbreon|Protect||[still]", "|-fail|p2a: Umbreon"]
+    ENDURE = [
+        "|move|p2a: Umbreon|Endure|p2a: Umbreon",
+        "|-singleturn|p2a: Umbreon|move: Endure",
+    ]
+    WIDE_GUARD = [
+        "|move|p2a: Umbreon|Wide Guard|p2a: Umbreon",
+        "|-singleturn|p2a: Umbreon|Wide Guard",
+    ]
+    FOUL_PLAY = ["|move|p2a: Umbreon|Foul Play|p1a: Pikachu"]
+    FLINCH = ["|cant|p2a: Umbreon|flinch"]
+    SWITCH = ["|switch|p2a: Weedle|Weedle, L100|100/100"]
+    DRAGGED = PROTECT + ["|drag|p2a: Weedle|Weedle, L100|100/100"]
+
+    @pytest.fixture(autouse=True)
+    def _setup(self):
+        self.battle = Battle(None)
+        self.battle.generation = "gen9"
+        self.battle.mode = StandardBattleMode()
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.battle.user.active = Pokemon("pikachu", 100)
+        self.battle.user.last_selected_move = LastUsedMove("pikachu", "tackle", 0)
+        self.battle.opponent.active = Pokemon("umbreon", 100)
+
+    @pytest.mark.parametrize(
+        "turns, expected",
+        [
+            ([PROTECT], [1]),
+            ([PROTECT, PROTECT, PROTECT], [1, 2, 3]),
+            ([PROTECT, ENDURE, WIDE_GUARD], [1, 2, 3]),
+            ([PROTECT, FOUL_PLAY], [1, 0]),
+            ([PROTECT, PROTECT, FOUL_PLAY], [1, 2, 0]),
+            ([PROTECT, PROTECT, FAILED_PROTECT, PROTECT], [1, 2, 0, 1]),
+            ([PROTECT, PROTECT, FLINCH], [1, 2, 0]),
+            ([PROTECT, PROTECT, SWITCH], [1, 2, 0]),
+            ([PROTECT, DRAGGED], [1, 0]),
+        ],
+    )
+    def test_count_after_each_turn(self, turns, expected):
+        counts = []
+        for turn_number, messages in enumerate(turns, start=2):
+            self.battle.msg_list = messages + ["|", "|upkeep", f"|turn|{turn_number}"]
+            process_battle_updates(self.battle)
+            counts.append(self.battle.opponent.side_conditions[constants.PROTECT])
+
+        assert expected == counts
+        assert 0 == self.battle.user.side_conditions[constants.PROTECT]
+
+    def test_replacing_a_pokemon_that_fainted_after_using_protect(self):
+        self.battle.msg_list = self.PROTECT + [
+            "|-damage|p2a: Umbreon|0 fnt|[from] psn",
+            "|faint|p2a: Umbreon",
+            "|upkeep",
+        ]
+        process_battle_updates(self.battle)
+        self.battle.msg_list = self.SWITCH + ["|turn|2"]
+        process_battle_updates(self.battle)
+
+        assert 0 == self.battle.opponent.side_conditions[constants.PROTECT]

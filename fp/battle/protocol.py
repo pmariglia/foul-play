@@ -324,6 +324,9 @@ def switch_or_drag(battle, msg: Switch):
         # reset toxic count for this side
         side.side_conditions[constants.TOXIC_COUNT] = 0
 
+        side.side_conditions[constants.PROTECT] = 0
+        side.used_protect_this_turn = False
+
         # if the side is alive and has regenerator, give it back 1/3 of it's maxhp
         if (
             battle.gen.regenerator_heals_on_switch_out
@@ -1979,9 +1982,10 @@ def singleturn(battle, msg: SingleTurn):
     side = battle.side(msg.pokemon.side)
 
     move_name = msg.effect.id
-    if move_name in constants.PROTECT_VOLATILE_STATUSES:
-        # increment by 2 because the `upkeep` function will decrement by 1 on every end-of-turn
-        side.side_conditions[constants.PROTECT] += 2
+    if move_name in constants.STALLING_MOVES:
+        # the number of consecutive turns, `upkeep` resets it after a turn without protect
+        side.used_protect_this_turn = True
+        side.side_conditions[constants.PROTECT] += 1
         logger.info(
             "{} used a protect move, set protect side condition to {}".format(
                 side.active.name, side.side_conditions[constants.PROTECT]
@@ -2351,21 +2355,18 @@ def upkeep(battle, _: Upkeep):
                 )
             )
 
-    if battle.user.side_conditions[constants.PROTECT] > 0:
-        battle.user.side_conditions[constants.PROTECT] -= 1
-        logger.info(
-            "Setting protect to {} for the bot".format(
-                battle.user.side_conditions[constants.PROTECT]
+    for side in (battle.user, battle.opponent):
+        if (
+            not side.used_protect_this_turn
+            and side.side_conditions[constants.PROTECT] > 0
+        ):
+            logger.info(
+                "{} did not use protect this turn, resetting protect".format(
+                    side.active.name
+                )
             )
-        )
-
-    if battle.opponent.side_conditions[constants.PROTECT] > 0:
-        battle.opponent.side_conditions[constants.PROTECT] -= 1
-        logger.info(
-            "Setting protect to {} for the opponent".format(
-                battle.opponent.side_conditions[constants.PROTECT]
-            )
-        )
+            side.side_conditions[constants.PROTECT] = 0
+        side.used_protect_this_turn = False
 
     if battle.user.wish[0] > 0:
         battle.user.wish = (battle.user.wish[0] - 1, battle.user.wish[1])
