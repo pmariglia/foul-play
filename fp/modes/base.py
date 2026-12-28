@@ -2,7 +2,7 @@ import asyncio
 import concurrent.futures
 import logging
 import random
-from copy import copy, deepcopy
+from copy import deepcopy
 
 from fp import constants
 from fp.battle.state import Battle, Battler, LastUsedMove, Pokemon
@@ -360,45 +360,6 @@ def _switch_active_with_zoroark_from_reserves(
     Assumptions:
         - The `zoroark_from_reserves` MUST be in `opponent_side.reserve`
     """
-    pkmn = opponent_side.active
-
-    # any moves used by this pkmn since switching in need to be removed because we cannot guarantee that they
-    # belong to this pkmn
-    for mv in pkmn.moves_used_since_switch_in:
-        logger.info(
-            "Removing {} from {}'s moves because it is {}".format(
-                mv, pkmn.name, zoroark_from_reserves.name
-            )
-        )
-        pkmn.remove_move(mv)
-        if zoroark_from_reserves.get_move(mv) is None:
-            zoroark_from_reserves.add_move(mv)
-
-    # set attributes on zoroark that were on the pokemon that we thought was zoroark
-    # and clear those attributes from the pokemon that we thought was zoroark
-    pkmn_hp_percent = float(pkmn.hp) / pkmn.max_hp
-    zoroark_from_reserves.hp = zoroark_from_reserves.max_hp * pkmn_hp_percent
-    zoroark_from_reserves.boosts = copy(pkmn.boosts)
-    zoroark_from_reserves.status = pkmn.status
-    zoroark_from_reserves.volatile_statuses = copy(pkmn.volatile_statuses)
-    zoroark_from_reserves.acted_since_switch_in = pkmn.acted_since_switch_in
-    pkmn.boosts.clear()
-    pkmn.status = None
-    pkmn.volatile_statuses.clear()
-    pkmn.volatile_status_durations.clear()
-    pkmn.acted_since_switch_in = False
-
-    # only a terastallization since switching in was zoroark's,
-    # one from before that belongs to the pokemon it is disguised as
-    if pkmn.terastallized and not pkmn.terastallized_at_switch_in:
-        zoroark_from_reserves.terastallized = True
-        zoroark_from_reserves.tera_type = pkmn.tera_type
-        pkmn.terastallized = False
-        pkmn.tera_type = None
-
-    zoroark_from_reserves.zoroark_disguised_as = pkmn.name
-
-    # swap the pkmn places
-    opponent_side.reserve.append(pkmn)
-    opponent_side.active = zoroark_from_reserves
-    opponent_side.reserve.remove(zoroark_from_reserves)
+    disguised_as = opponent_side.active.name
+    opponent_side.reveal_zoroark(zoroark_from_reserves)
+    zoroark_from_reserves.zoroark_disguised_as = disguised_as

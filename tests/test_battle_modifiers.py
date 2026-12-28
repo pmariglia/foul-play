@@ -8,6 +8,7 @@ from collections import defaultdict
 
 from fp import constants
 from fp.format_spec import FormatSpec
+from fp.modes.base import _switch_active_with_zoroark_from_reserves
 from fp.modes.battle_factory import BattleFactoryMode
 from fp.modes.random_battle import RandomBattleMode
 from fp.modes.standard_battle import StandardBattleMode
@@ -1814,9 +1815,12 @@ class TestMove:
         )
 
         gyarados = Pokemon("gyarados", 79)
+        if not terastallized_at_switch_in:
+            gyarados.remember_before_switch_in()
         gyarados.terastallized = True
         gyarados.tera_type = "ground"
-        gyarados.terastallized_at_switch_in = terastallized_at_switch_in
+        if terastallized_at_switch_in:
+            gyarados.remember_before_switch_in()
         self.battle.opponent.active = gyarados
 
         split_msg = ["", "move", "p2a: Gyarados", "Poltergeist"]
@@ -1884,6 +1888,7 @@ class TestMove:
         self.battle.opponent.active = Pokemon("ironmoth", 78)
         for mv in ["sludgewave", "fierydance", "energyball", "morningsun"]:
             self.battle.opponent.active.add_move(mv)
+        self.battle.opponent.active.remember_before_switch_in()
 
         split_msg = [
             "",
@@ -4310,9 +4315,10 @@ class TestIllusionEnd:
 
     def test_pkmn_disguised_as_gets_original_hp(self):
         self.battle.opponent.active = Pokemon("meloetta", 100)
-        self.battle.opponent.active.hp = 50
         self.battle.opponent.active.max_hp = 100
-        self.battle.opponent.active.hp_at_switch_in = 100
+        self.battle.opponent.active.hp = 100
+        self.battle.opponent.active.remember_before_switch_in()
+        self.battle.opponent.active.hp = 50
         self.battle.opponent.reserve = []
         split_msg = ["", "replace", "p2a: Zoroark", "Zoroark, L82, M"]
         illusion_end(self.battle, parse_as(protocol_messages.Replace, split_msg))
@@ -4322,8 +4328,8 @@ class TestIllusionEnd:
 
     def test_pkmn_disguised_as_gets_original_status(self):
         self.battle.opponent.active = Pokemon("meloetta", 100)
+        self.battle.opponent.active.remember_before_switch_in()
         self.battle.opponent.active.status = constants.Status.PARALYZED
-        self.battle.opponent.active.status_at_switch_in = None
         self.battle.opponent.reserve = []
         split_msg = ["", "replace", "p2a: Zoroark", "Zoroark, L82, M"]
         illusion_end(self.battle, parse_as(protocol_messages.Replace, split_msg))
@@ -4370,9 +4376,9 @@ class TestIllusionEnd:
 
     def test_terastallizing_while_disguised_moves_tera_to_zoroark(self):
         meloetta = Pokemon("meloetta", 100)
+        meloetta.remember_before_switch_in()
         meloetta.terastallized = True
         meloetta.tera_type = "poison"
-        meloetta.terastallized_at_switch_in = False
         self.battle.opponent.active = meloetta
         self.battle.opponent.reserve = []
         split_msg = ["", "replace", "p2a: Zoroark", "Zoroark, L82, M"]
@@ -4387,7 +4393,7 @@ class TestIllusionEnd:
         meloetta = Pokemon("meloetta", 100)
         meloetta.terastallized = True
         meloetta.tera_type = "poison"
-        meloetta.terastallized_at_switch_in = True
+        meloetta.remember_before_switch_in()
         self.battle.opponent.active = meloetta
         self.battle.opponent.reserve = []
         split_msg = ["", "replace", "p2a: Zoroark", "Zoroark, L82, M"]
@@ -4425,11 +4431,9 @@ class TestIllusionEnd:
         un-revealed zoroark move. meloetta should have focusblast and flamethrower removed
         """
         meloetta = Pokemon("meloetta", 100)
-        meloetta.moves = [
-            Move("focusblast"),
-            Move("flamethrower"),
-            Move("hypervoice"),
-        ]
+        meloetta.moves = [Move("hypervoice")]
+        meloetta.remember_before_switch_in()
+        meloetta.moves += [Move("focusblast"), Move("flamethrower")]
         meloetta.moves_used_since_switch_in = ["focusblast", "flamethrower"]
         zoroark = Pokemon("zoroark", 82)
         zoroark.moves = [
@@ -4454,11 +4458,9 @@ class TestIllusionEnd:
         self,
     ):
         meloetta = Pokemon("meloetta", 100)
-        meloetta.moves = [
-            Move("focusblast"),
-            Move("flamethrower"),
-            Move("hypervoice"),
-        ]
+        meloetta.moves = [Move("hypervoice")]
+        meloetta.remember_before_switch_in()
+        meloetta.moves += [Move("focusblast"), Move("flamethrower")]
         meloetta.moves_used_since_switch_in = ["focusblast", "flamethrower"]
         self.battle.opponent.active = meloetta
         self.battle.opponent.reserve = []
@@ -7495,9 +7497,9 @@ class TestCheckHeavyDutyBoots:
         pikachu.status = constants.Status.POISON
         self.battle.opponent.reserve.append(pikachu)
         self.battle.msg_list = [
-            "|switch|p2a: Pikachu|Pikachu, M|100/100",
+            "|switch|p2a: Pikachu|Pikachu, M|100/100 psn",
             "|move|p1a: Caterpie|Tackle",
-            "|-damage|p2a: Pikachu|78/100",
+            "|-damage|p2a: Pikachu|78/100 psn",
         ]
 
         process_battle_updates(self.battle)
@@ -10275,3 +10277,124 @@ class TestSpeedRangeIsForgotten:
         self.battle.msg_list = ["|-enditem|p2a: Caterpie|Leftovers"]
         process_battle_updates(self.battle)
         assert (300, 400) == self.battle.opponent.active.speed_range
+
+
+class TestRevealZoroark:
+    """Garchomp has leftovers and is at 80%. Then zoroark switches in, disguised as it"""
+
+    @pytest.fixture(autouse=True)
+    def _setup(self):
+        self.battle = Battle(None)
+        self.battle.generation = "gen9"
+        self.battle.mode = StandardBattleMode()
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.battle.user.active = Pokemon("pikachu", 100)
+        self.battle.user.last_selected_move = LastUsedMove("pikachu", "tackle", 0)
+        self.battle.user.last_used_move = LastUsedMove("pikachu", "tackle", 0)
+
+        self.garchomp = Pokemon("garchomp", 100)
+        self.garchomp.hp = self.garchomp.max_hp * 0.8
+        self.garchomp.item = "leftovers"
+        self.garchomp.status = constants.Status.BURN
+        self.garchomp.add_move("earthquake").current_pp = 10
+        self.zoroark = Pokemon("zoroark", 100)
+        self.zoroark.item = "lifeorb"
+        self.battle.opponent.active = Pokemon("weedle", 100)
+        self.battle.opponent.reserve = [self.garchomp, self.zoroark]
+        self.apply("|switch|p2a: Garchomp|Garchomp, L100|60/100 par")
+
+    def apply(self, *messages):
+        self.battle.msg_list = list(messages)
+        process_battle_updates(self.battle)
+
+    @pytest.fixture(params=["replace", "inferred"])
+    def reveal(self, request):
+        def _reveal():
+            if request.param == "replace":
+                self.apply(
+                    "|replace|p2a: Zoroark|Zoroark, L100",
+                    "|-end|p2a: Zoroark|Illusion",
+                )
+            else:
+                _switch_active_with_zoroark_from_reserves(
+                    self.battle.opponent, self.zoroark
+                )
+            assert self.battle.opponent.active is self.zoroark
+            assert 1 == sum(p is self.garchomp for p in self.battle.opponent.reserve)
+            assert self.zoroark not in self.battle.opponent.reserve
+
+        return _reveal
+
+    def test_status_at_switch_in_is_zoroarks(self, reveal):
+        assert constants.Status.PARALYZED == self.battle.opponent.active.status
+        reveal()
+        assert constants.Status.PARALYZED == self.zoroark.status
+        assert constants.Status.BURN == self.garchomp.status
+
+    def test_hp(self, reveal):
+        self.apply("|-damage|p2a: Garchomp|25/100 par")
+        reveal()
+        assert self.zoroark.max_hp * 0.25 == pytest.approx(self.zoroark.hp)
+        assert self.garchomp.max_hp * 0.8 == pytest.approx(self.garchomp.hp)
+
+    def test_disguise_forgets_what_was_learned_about_zoroark(self, reveal):
+        assert self.garchomp.impossible_abilities
+        self.garchomp.speed_range = StatRange(300, 400)
+        self.garchomp.impossible_items.add("lifeorb")
+        self.garchomp.can_have_choice_item = False
+        self.garchomp.types = ["ghost"]
+        reveal()
+        assert set() == self.garchomp.impossible_abilities
+        assert set() == self.garchomp.impossible_items
+        assert (0, float("inf")) == self.garchomp.speed_range
+        assert self.garchomp.can_have_choice_item
+        assert ["dragon", "ground"] == self.garchomp.types
+        assert "lifeorb" in self.zoroark.impossible_items
+        assert not self.zoroark.can_have_choice_item
+
+    def test_known_items_stay_where_they_are(self, reveal):
+        reveal()
+        assert "leftovers" == self.garchomp.item
+        assert "lifeorb" == self.zoroark.item
+
+    def test_item_lost_while_disguised_is_zoroarks(self, reveal):
+        self.apply("|-enditem|p2a: Garchomp|Life Orb|[from] move: Knock Off")
+        reveal()
+        assert "leftovers" == self.garchomp.item
+        assert self.garchomp.removed_item is None
+        assert self.zoroark.item is None
+        assert "lifeorb" == self.zoroark.removed_item
+
+    def test_volatiles_and_boosts_are_zoroarks(self, reveal):
+        self.apply(
+            "|-boost|p2a: Garchomp|spa|2", "|-start|p2a: Garchomp|move: Leech Seed"
+        )
+        reveal()
+        assert 2 == self.zoroark.boosts[constants.SPECIAL_ATTACK]
+        assert "leechseed" in self.zoroark.volatile_statuses
+        assert {} == dict(self.garchomp.boosts)
+        assert [] == self.garchomp.volatile_statuses
+
+    def test_switching_directly_from_the_pokemon_to_its_disguise(self, reveal):
+        self.battle.opponent.active = self.garchomp
+        self.garchomp.restore_before_switch_in()
+        self.apply(
+            "|-boost|p2a: Garchomp|atk|1",
+            "|switch|p2a: Garchomp|Garchomp, L100|30/100",
+        )
+        assert self.battle.opponent.active is self.garchomp
+        reveal()
+        assert self.garchomp.max_hp * 0.8 == pytest.approx(self.garchomp.hp)
+        assert self.zoroark.max_hp * 0.3 == pytest.approx(self.zoroark.hp)
+        assert 0 == self.garchomp.boosts[constants.ATTACK]
+        assert "leftovers" == self.garchomp.item
+
+    def test_move_known_from_before_and_its_pp(self, reveal):
+        used = self.garchomp.get_move("earthquake")
+        used.current_pp -= 2
+        self.garchomp.moves_used_since_switch_in.add("earthquake")
+        reveal()
+        assert 10 == self.garchomp.get_move("earthquake").current_pp
+        move_ = self.zoroark.get_move("earthquake")
+        assert move_.max_pp - 2 == move_.current_pp

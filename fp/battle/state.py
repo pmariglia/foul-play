@@ -1,3 +1,4 @@
+from copy import deepcopy
 from collections import defaultdict
 from collections import namedtuple
 
@@ -284,6 +285,68 @@ class Battler:
 
     def mega_revealed(self):
         return self.active.is_mega or any(p.is_mega for p in self.reserve)
+
+    def reveal_zoroark(self, zoroark: "Pokemon"):
+        """
+        Replace the active pokemon with the zoroark that was disguised as it
+
+        Everything that happened since the switch-in happened to zoroark. That is moved to it, and the
+        pokemon it was disguised as goes back to what was known before the switch-in
+        """
+        disguise = self.active
+        before = disguise.before_switch_in or Pokemon(disguise.name, disguise.level)
+
+        logger.info(
+            "{} is {}, restoring {} to what it was before switching in".format(
+                disguise.name, zoroark.name, disguise.name
+            )
+        )
+
+        for name in disguise.moves_used_since_switch_in:
+            used = disguise.get_move(name)
+            if used is None:
+                continue
+            known_before = before.get_move(name) or Move(name)
+            move = zoroark.get_move(name) or zoroark.add_move(name)
+            move.current_pp = max(
+                0, move.current_pp - (known_before.current_pp - used.current_pp)
+            )
+        zoroark.moves_used_since_switch_in = disguise.moves_used_since_switch_in
+
+        zoroark.hp = zoroark.max_hp * disguise.hp / disguise.max_hp
+        for attribute in (
+            "status",
+            "boosts",
+            "volatile_statuses",
+            "volatile_status_durations",
+            "substitute_hit",
+            "acted_since_switch_in",
+            "rest_turns",
+            "sleep_turns",
+        ):
+            setattr(zoroark, attribute, getattr(disguise, attribute))
+        if constants.TYPECHANGE in disguise.volatile_statuses:
+            zoroark.types = disguise.types
+
+        # these may have been known about the disguise already, only changes are about zoroark
+        if disguise.item != before.item:
+            zoroark.item = disguise.item
+            zoroark.item_inferred = disguise.item_inferred
+            zoroark.knocked_off = disguise.knocked_off
+        if zoroark.removed_item is None and before.removed_item is None:
+            zoroark.removed_item = disguise.removed_item
+        if before.can_have_choice_item and not disguise.can_have_choice_item:
+            zoroark.can_have_choice_item = False
+        zoroark.impossible_items |= disguise.impossible_items - before.impossible_items
+        if disguise.terastallized and not before.terastallized:
+            zoroark.terastallized = True
+            zoroark.tera_type = disguise.tera_type
+
+        disguise.restore_before_switch_in()
+
+        self.reserve = [p for p in self.reserve if p is not zoroark]
+        self.reserve.append(disguise)
+        self.active = zoroark
 
     def find_pokemon_in_reserves(self, pkmn_name):
         for reserve_pkmn in self.reserve:
@@ -659,9 +722,8 @@ class Pokemon:
         self.moves_used_since_switch_in = set()
         self.acted_since_switch_in = False
         self.zoroark_disguised_as = None
-        self.hp_at_switch_in = self.max_hp
-        self.status_at_switch_in = None
-        self.terastallized_at_switch_in = False
+        # a copy of this pokemon from before it switched in, see `Battler.reveal_zoroark`
+        self.before_switch_in = None
         self.terastallized = False
         self.tera_type = None
         self.forme_changed = False
@@ -749,6 +811,15 @@ class Pokemon:
         self.speed_range = StatRange(
             min=int(self.speed_range.min / 1.5), max=self.speed_range.max
         )
+
+    def remember_before_switch_in(self):
+        self.before_switch_in = None
+        self.before_switch_in = deepcopy(self)
+
+    def restore_before_switch_in(self):
+        before = self.before_switch_in or Pokemon(self.name, self.level)
+        self.__dict__.update(before.__dict__)
+        self.before_switch_in = None
 
     def is_alive(self):
         return self.hp > 0

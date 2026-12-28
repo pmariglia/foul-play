@@ -367,7 +367,10 @@ def switch_or_drag(battle, msg: Switch):
     temp_pkmn = Pokemon.from_details(msg.details, nickname=nickname)
     pkmn = side.find_pokemon_in_reserves(temp_pkmn.name)
 
-    if pkmn is None:
+    if pkmn is None and side.active is not None and side.active == temp_pkmn:
+        # switching a pokemon with itself means that one of the two is a zoroark in disguise
+        pkmn = side.active
+    elif pkmn is None:
         pkmn = Pokemon.from_details(msg.details, nickname=nickname)
 
         battle.mode.add_revealed_pokemon(battle, pkmn)
@@ -390,19 +393,15 @@ def switch_or_drag(battle, msg: Switch):
             )
         pkmn.nickname = temp_pkmn.nickname
 
-        # Zoroark edge-case nonsense
-        # if this pokemon turns out to be zoroark it may have permanent conditions change that need to be un-done after
-        # finding out it is zoroark e.g. the HP value of this pokemon on switch-in is preserved so we can reset it if it
-        # turns out to be zoroark
-        pkmn.hp_at_switch_in = pkmn.hp
-        pkmn.status_at_switch_in = pkmn.status
-        pkmn.terastallized_at_switch_in = pkmn.terastallized
-
         side.reserve.remove(pkmn)
 
     condition = msg.condition
     pkmn.revealed = True
     if side is battle.opponent:
+        # this could be a zoroark in disguise
+        pkmn.remember_before_switch_in()
+        pkmn.status = condition.status
+
         new_hp_percentage = condition.fraction
         if (
             pkmn.hp != new_hp_percentage * pkmn.max_hp
@@ -1807,89 +1806,12 @@ def illusion_end(battle, msg: Replace):
         and side.active.zoroark_disguised_as is None
     ):
         logger.info("Illusion ending for opponent")
-        hp_percent = float(side.active.hp) / side.active.max_hp
-        previous_boosts = side.active.boosts
-        previous_status = side.active.status
-        previous_item = side.active.item
-
-        zoroark_from_switch_string = Pokemon.from_details(msg.details)
-        zoroark_reserve_index = None
-        for index, pkmn in enumerate(side.reserve):
-            if pkmn == zoroark_from_switch_string:
-                zoroark_reserve_index = index
+        zoroark = Pokemon.from_details(msg.details)
+        for pkmn in side.reserve:
+            if pkmn == zoroark:
+                zoroark = pkmn
                 break
-
-        pkmn_disguised_as = side.active
-        pkmn_disguised_as.item = constants.UNKNOWN_ITEM
-        side.reserve.append(pkmn_disguised_as)
-        if zoroark_reserve_index is not None:
-            reserve_zoroark = side.reserve.pop(zoroark_reserve_index)
-            side.active = reserve_zoroark
-        else:
-            side.active = zoroark_from_switch_string
-
-        # the moves that have been used since this pkmn switched-in need
-        # to be un-associated with the pkmn being disguised as and need to
-        # be associated with the new pkmn instead
-        for mv in pkmn_disguised_as.moves_used_since_switch_in:
-            pkmn_disguised_as.remove_move(mv)
-            if side.active.get_move(mv) is None:
-                side.active.add_move(mv)
-
-        side.active.acted_since_switch_in = pkmn_disguised_as.acted_since_switch_in
-        pkmn_disguised_as.acted_since_switch_in = False
-
-        # the pokemon that we thought was active needs some attributes reset to
-        # whatever the values were at switch-in as any changes that happened to zoroark
-        # since switching in have not happened to the actual pokemon
-        if pkmn_disguised_as.hp_at_switch_in != pkmn_disguised_as.hp:
-            logger.info(
-                "Resetting {}'s HP {} to its value at switch-in: {}/{} ({}%)".format(
-                    pkmn_disguised_as.name,
-                    int(pkmn_disguised_as.hp),
-                    pkmn_disguised_as.hp_at_switch_in,
-                    pkmn_disguised_as.max_hp,
-                    round(
-                        100
-                        * pkmn_disguised_as.hp_at_switch_in
-                        / pkmn_disguised_as.max_hp,
-                        1,
-                    ),
-                )
-            )
-            pkmn_disguised_as.hp = pkmn_disguised_as.hp_at_switch_in
-        if pkmn_disguised_as.status_at_switch_in != pkmn_disguised_as.status:
-            logger.info(
-                "Resetting {}'s status {} to its value at switch-in: {}".format(
-                    pkmn_disguised_as.name,
-                    pkmn_disguised_as.status,
-                    pkmn_disguised_as.status_at_switch_in,
-                )
-            )
-            pkmn_disguised_as.status = pkmn_disguised_as.status_at_switch_in
-
-        # if zoroark terastallized while disguised, it looked like the disguise terastallizing
-        # fix that here
-        if (
-            pkmn_disguised_as.terastallized
-            and not pkmn_disguised_as.terastallized_at_switch_in
-        ):
-            logger.info(
-                "Moving terastallization ({}) from {} to {}".format(
-                    pkmn_disguised_as.tera_type,
-                    pkmn_disguised_as.name,
-                    side.active.name,
-                )
-            )
-            side.active.terastallized = True
-            side.active.tera_type = pkmn_disguised_as.tera_type
-            pkmn_disguised_as.terastallized = False
-            pkmn_disguised_as.tera_type = None
-
-        side.active.hp = hp_percent * side.active.max_hp
-        side.active.boosts = previous_boosts
-        side.active.status = previous_status
-        side.active.item = previous_item
+        side.reveal_zoroark(zoroark)
 
     elif side is battle.opponent and side.active.name in ["zoroark", "zoroarkhisui"]:
         # zoroark was inferred before its illusion ended, but the guess of which zoroark
