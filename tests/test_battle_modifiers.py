@@ -5762,6 +5762,7 @@ class TestUpkeep:
 
     def test_increments_lockedmove_end_of_turn(self):
         self.battle.opponent.active.volatile_statuses.append(constants.LOCKED_MOVE)
+        self.battle.opponent.locked_move_continues = True
         self.battle.opponent.active.volatile_status_durations[constants.LOCKED_MOVE] = 0
         upkeep(self.battle, Upkeep())
         assert (
@@ -10665,3 +10666,133 @@ class TestToxicCount:
     def test_gen2_counts_the_damage_instead_of_the_turns(self):
         self.battle.generation = "gen2"
         assert [1, 1] == self.play_turns([[self.TOXIC, self.DAMAGE], []])
+
+
+class TestLockedMove:
+    HIT = ["|move|p2a: Garchomp|Outrage|p1a: Pikachu", "|-damage|p1a: Pikachu|90/100"]
+    HIT_SUBSTITUTE = [
+        "|move|p2a: Garchomp|Outrage|p1a: Pikachu",
+        "|-activate|p1a: Pikachu|move: Substitute|[damage]",
+    ]
+    MISS = [
+        "|move|p2a: Garchomp|Outrage|p1a: Pikachu|[from] lockedmove|[miss]",
+        "|-miss|p2a: Garchomp|p1a: Pikachu",
+    ]
+    PROTECTED = [
+        "|move|p2a: Garchomp|Outrage|p1a: Pikachu",
+        "|-activate|p1a: Pikachu|move: Protect",
+    ]
+    IMMUNE = [
+        "|move|p2a: Garchomp|Outrage|p1a: Pikachu",
+        "|-immune|p1a: Pikachu",
+    ]
+    NO_TARGET = [
+        "|move|p2a: Garchomp|Outrage|p1: Pikachu|[from] lockedmove|[notarget]",
+        "|-fail|p2a: Garchomp",
+    ]
+    FATIGUE = HIT + ["|-start|p2a: Garchomp|confusion|[fatigue]"]
+    FLINCH = ["|cant|p2a: Garchomp|flinch"]
+    FALLS_ASLEEP = HIT + ["|-status|p2a: Garchomp|slp"]
+    Z_MOVE = [
+        "|-zpower|p2a: Garchomp",
+        "|move|p2a: Garchomp|Devastating Drake|p1a: Pikachu|[zeffect]",
+        "|-damage|p1a: Pikachu|90/100",
+    ]
+    HIT_THEN_OTHER_FAILS = HIT + [
+        "|move|p1a: Pikachu|Substitute|p1a: Pikachu",
+        "|-fail|p1a: Pikachu|move: Substitute",
+        "|move|p1a: Pikachu|Thunder Wave||[still]",
+        "|-fail|p1a: Pikachu",
+    ]
+
+    @pytest.fixture(autouse=True)
+    def _setup(self):
+        self.battle = Battle(None)
+        self.battle.generation = "gen9"
+        self.battle.mode = StandardBattleMode()
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.battle.user.active = Pokemon("pikachu", 100)
+        self.battle.user.last_selected_move = LastUsedMove("pikachu", "tackle", 0)
+        self.battle.opponent.active = Pokemon("garchomp", 100)
+
+    def is_locked_after_each_turn(self, turns):
+        """Before and after the end of every turn, as one string for each turn"""
+        locked = []
+        for turn_number, messages in enumerate(turns, start=2):
+            result = ""
+            for chunk in (messages, ["|", "|upkeep", f"|turn|{turn_number}"]):
+                self.battle.msg_list = list(chunk)
+                process_battle_updates(self.battle)
+                volatiles = self.battle.opponent.active.volatile_statuses
+                assert volatiles.count(constants.LOCKED_MOVE) <= 1
+                result += "Y" if constants.LOCKED_MOVE in volatiles else "n"
+            locked.append(result)
+        return locked
+
+    @pytest.mark.parametrize(
+        "turns, expected",
+        [
+            ([HIT, HIT, HIT], ["YY", "YY", "nn"]),
+            ([HIT, FATIGUE], ["YY", "nn"]),
+            ([HIT_SUBSTITUTE], ["YY"]),
+            ([HIT_THEN_OTHER_FAILS], ["YY"]),
+            ([PROTECTED], ["nn"]),
+            ([IMMUNE], ["nn"]),
+            ([HIT, MISS], ["YY", "nn"]),
+            ([HIT, PROTECTED, HIT, HIT], ["YY", "nn", "YY", "YY"]),
+            ([HIT, IMMUNE], ["YY", "nn"]),
+            ([HIT, NO_TARGET], ["YY", "nn"]),
+            ([HIT, FLINCH], ["YY", "Yn"]),
+            ([FALLS_ASLEEP], ["Yn"]),
+        ],
+    )
+    def test_modern_generations(self, turns, expected):
+        assert expected == self.is_locked_after_each_turn(turns)
+        if expected[-1][1] == "n":
+            durations = self.battle.opponent.active.volatile_status_durations
+            assert 0 == durations[constants.LOCKED_MOVE]
+
+    @pytest.mark.parametrize(
+        "turns, expected",
+        [
+            ([HIT, HIT, HIT], ["YY", "YY", "Yn"]),
+            ([PROTECTED], ["nn"]),
+            ([HIT, PROTECTED], ["YY", "YY"]),
+            ([HIT, MISS], ["YY", "Yn"]),
+            ([HIT, IMMUNE], ["YY", "Yn"]),
+        ],
+    )
+    def test_gen4_ends_at_the_end_of_the_turn(self, turns, expected):
+        self.battle.generation = "gen4"
+        assert expected == self.is_locked_after_each_turn(turns)
+
+    @pytest.mark.parametrize(
+        "turns, expected",
+        [
+            ([HIT, MISS, HIT], ["YY", "YY", "nn"]),
+            ([PROTECTED], ["YY"]),
+            ([HIT, FLINCH], ["YY", "Yn"]),
+        ],
+    )
+    def test_gen2_does_not_need_to_hit(self, turns, expected):
+        self.battle.generation = "gen2"
+        assert expected == self.is_locked_after_each_turn(turns)
+
+    def test_z_move_does_not_lock(self):
+        self.battle.generation = "gen7"
+        self.battle.opponent.active.add_move("outrage")
+        assert ["nn"] == self.is_locked_after_each_turn([self.Z_MOVE])
+
+    def test_z_move_used_by_the_bot_does_not_lock(self):
+        self.battle.generation = "gen7"
+        self.battle.user.active.add_move("outrage")
+        self.battle.user.last_selected_move = LastUsedMove("pikachu", "outrage", 0)
+        self.battle.msg_list = [
+            m.replace("p2a: Garchomp", "p1a: Pikachu").replace(
+                "|p1a: Pikachu|[zeffect]", "|p2a: Garchomp|[zeffect]"
+            )
+            for m in self.Z_MOVE[:2]
+        ]
+        process_battle_updates(self.battle)
+        assert [] == self.battle.user.active.volatile_statuses

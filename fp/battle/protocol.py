@@ -1,3 +1,4 @@
+import itertools
 import re
 from copy import deepcopy
 from dataclasses import replace
@@ -45,6 +46,7 @@ from fp.battle.protocol_messages import (
     Item,
     Mega,
     Message,
+    Miss,
     Move,
     MustRecharge,
     NoInit,
@@ -110,6 +112,12 @@ SIDE_CONDITION_DEFAULT_DURATION = {
 
 def remove_volatile(pkmn, volatile):
     pkmn.volatile_statuses = [vs for vs in pkmn.volatile_statuses if vs != volatile]
+
+
+def remove_locked_move(pkmn):
+    logger.info("{} is no longer locked into its move".format(pkmn.name))
+    remove_volatile(pkmn, constants.LOCKED_MOVE)
+    pkmn.volatile_status_durations[constants.LOCKED_MOVE] = 0
 
 
 def unlikely_to_have_choice_item(move_name):
@@ -1005,16 +1013,6 @@ def move(battle, msg: Move):
 
     try:
         if (
-            all_move_json[move_name][constants.SELF][constants.VOLATILE_STATUS]
-            == constants.LOCKED_MOVE
-        ):
-            logger.info("Adding lockedmove to {}".format(pkmn.name))
-            pkmn.volatile_statuses.append(constants.LOCKED_MOVE)
-    except KeyError:
-        pass
-
-    try:
-        if (
             all_move_json[move_name][constants.CATEGORY]
             == constants.MoveCategory.STATUS
         ):
@@ -1328,8 +1326,7 @@ def start_volatile_status(battle, msg: Start):
                     pkmn.name
                 )
             )
-            remove_volatile(pkmn, constants.LOCKED_MOVE)
-            side.active.volatile_status_durations[constants.LOCKED_MOVE] = 0
+            remove_locked_move(pkmn)
 
     if volatile_status == constants.DYNAMAX:
         pkmn.hp *= 2
@@ -2194,6 +2191,7 @@ def cant(battle, msg: Cant):
 
 
 MAX_TOXIC_COUNT = 15
+MAX_LOCKED_MOVE_TURNS = 3
 
 
 def upkeep(battle, _: Upkeep):
@@ -2254,6 +2252,15 @@ def upkeep(battle, _: Upkeep):
                     side.active.volatile_status_durations[constants.LOCKED_MOVE],
                 )
             )
+            # it also ends if the pokemon could not move, e.g. it flinched
+            if (
+                not side.locked_move_continues
+                or side.active.status == constants.Status.SLEEP
+                or side.active.volatile_status_durations[constants.LOCKED_MOVE]
+                >= MAX_LOCKED_MOVE_TURNS
+            ):
+                remove_locked_move(side.active)
+        side.locked_move_continues = False
 
         if side.side_conditions[constants.REFLECT] > 0:
             side.side_conditions[constants.REFLECT] -= 1
@@ -2608,6 +2615,80 @@ DAMAGE_AFTER_LEFTOVERS = {
 LEFTOVERS_BLOCKING_VOLATILES = {"healblock", "embargo"}
 
 
+def _is_blocked_by_protect(msg: Message) -> bool:
+    return (
+        isinstance(msg, Activate)
+        and msg.effect.id in constants.PROTECT_ACTIVATE_EFFECTS
+    )
+
+
+def _move_was_unsuccessful(msg: Move, messages: list[Message]) -> bool:
+    """
+    :param messages: the messages that came after the move
+    """
+    if "miss" in msg.kwargs or "notarget" in msg.kwargs:
+        return True
+    for message in messages:
+        if isinstance(message, (Move, Cant, Switch, Upkeep)):
+            return False
+        # anything that comes after the damage is a consequence of the move hitting
+        if isinstance(message, Damage) and message.kwargs.from_ is None:
+            return False
+        if (
+            isinstance(message, (Miss, Immune))
+            or (isinstance(message, Fail) and message.action is None)
+            or _is_blocked_by_protect(message)
+        ):
+            return True
+    return False
+
+
+def update_locked_move(battle: Battle, msg: Move, messages: list[Message]):
+    """
+    A pokemon is locked into moves like outrage for 2 or 3 turns
+
+    To be called after `msg` was applied, with the messages that came after it
+    """
+    move_self = all_move_json.get(msg.move_id, {}).get(constants.SELF) or {}
+    if move_self.get(constants.VOLATILE_STATUS) != constants.LOCKED_MOVE:
+        return
+    # the z-move of outrage is only used once, a dance copied by dancer as well
+    if "zeffect" in msg.kwargs or not (
+        msg.kwargs.from_ is None or msg.kwargs.is_from(constants.LOCKED_MOVE)
+    ):
+        return
+
+    side = battle.side(msg.user.side)
+    pkmn = side.active
+    was_locked = constants.LOCKED_MOVE in pkmn.volatile_statuses
+    side.locked_move_continues = True
+    if battle.gen.locked_move_must_hit and _move_was_unsuccessful(msg, messages):
+        side.locked_move_continues = (
+            battle.gen.locked_move_ends_at_end_of_turn
+            and was_locked
+            and any(
+                _is_blocked_by_protect(m)
+                for m in itertools.takewhile(
+                    lambda m: not isinstance(m, (Move, Cant, Switch, Upkeep)), messages
+                )
+            )
+        )
+
+    if not was_locked and side.locked_move_continues:
+        logger.info("Adding lockedmove to {}".format(pkmn.name))
+        pkmn.volatile_statuses.append(constants.LOCKED_MOVE)
+    elif (
+        was_locked
+        and not battle.gen.locked_move_ends_at_end_of_turn
+        and (
+            not side.locked_move_continues
+            or pkmn.volatile_status_durations[constants.LOCKED_MOVE]
+            >= MAX_LOCKED_MOVE_TURNS - 1
+        )
+    ):
+        remove_locked_move(pkmn)
+
+
 def _explains_unseen_leftovers(battle: Battle, msg: Message) -> bool:
     """
     Whether this message, which was not applied yet, means that the opponent's leftovers would not
@@ -2653,6 +2734,9 @@ def process_battle_updates(battle: Battle):
     for i, msg in enumerate(messages):
         unseen_leftovers_explained |= _explains_unseen_leftovers(battle, msg)
         apply_message(battle, msg)
+
+        if isinstance(msg, Move):
+            update_locked_move(battle, msg, messages[i + 1 :])
 
         if isinstance(msg, Move) and battle.is_opponent_side(msg.user.side):
             if msg.move_id == constants.HIDDEN_POWER:

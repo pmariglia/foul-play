@@ -47,6 +47,12 @@ class GenerationMechanics:
     # in gen1/gen2 the damage is dealt after the pokemon moves instead
     toxic_count_increments_end_of_turn: bool = True
 
+    # whether a pokemon stops being locked into e.g. outrage when it misses or is blocked
+    locked_move_must_hit: bool = True
+    # gen3/gen4 the pokemon is locked until the end of the turn, rather than until it has moved.
+    # being blocked by protect does not end it either
+    locked_move_ends_at_end_of_turn: bool = False
+
     # gen3-5 weather set by an ability lasts forever
     ability_weather_is_permanent: bool = False
 
@@ -117,6 +123,7 @@ GEN4 = replace(
     rest_turns_reset_on_switch=False,
     taunt_duration_increments_end_of_turn=True,
     simple_doubles_effective_stages=True,
+    locked_move_ends_at_end_of_turn=True,
 )
 GEN3 = replace(
     GEN4,
@@ -128,6 +135,8 @@ GEN2 = replace(
     GEN3,
     max_pp=_gen_1_2_max_pp,
     toxic_count_increments_end_of_turn=False,
+    locked_move_must_hit=False,
+    locked_move_ends_at_end_of_turn=False,
     taunt_duration_increments_end_of_turn=False,
     ability_weather_is_permanent=False,
     pressure_revealed_on_switch_in=True,

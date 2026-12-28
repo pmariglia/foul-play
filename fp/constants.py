@@ -189,6 +189,8 @@ YAWN = "yawn"
 PARTIALLY_TRAPPED = "partiallytrapped"
 
 PROTECT_VOLATILE_STATUSES = [PROTECT, BANEFUL_BUNKER, SPIKY_SHIELD, SILK_TRAP, ENDURE]
+# the names that `-activate` has when a move was blocked
+PROTECT_ACTIVATE_EFFECTS = {PROTECT, "matblock", "maxguard", "quickguard", "wideguard"}
 # moves that make the next protect less likely to work
 STALLING_MOVES = PROTECT_VOLATILE_STATUSES + ["quickguard", "wideguard"]
 
