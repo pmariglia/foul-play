@@ -957,6 +957,24 @@ class Pokemon:
             logger.warning("{} is not a known move".format(move_name))
             return None
 
+    def used_since_switch_in(self) -> list["Move"]:
+        used = [self.get_move(name) for name in self.moves_used_since_switch_in]
+        return [m for m in self.moves if any(m is u for u in used)]
+
+    def forget_moves_of_undetected_zoroark(self):
+        """
+        A zoroark that switched out without being revealed leaves its moves on the pokemon it was
+        disguised as. Four moves used since switching in are all of them, so any other is not its own
+        """
+        used = self.used_since_switch_in()
+        if len(used) == 4 and len(self.moves) > 4:
+            logger.info(
+                "{} used 4 other moves, forgetting {}".format(
+                    self.name, [m.name for m in self.moves if m not in used]
+                )
+            )
+            self.moves = used
+
     def sync_moves(self, move_names: list[str]):
         """Makes the moves match a complete list of them, keeping the pp that is known"""
         for name in move_names:

@@ -1036,6 +1036,7 @@ def move(battle, msg: Move):
         move_object = pkmn.add_move(move_name)
     else:
         logger.info("{} already has the move {}".format(pkmn.name, move_name))
+    pkmn.forget_moves_of_undetected_zoroark()
 
     # a move that locks the pokemon into it only uses pp on the turn that it was selected
     # e.g. outrage, or the second turn of solar beam

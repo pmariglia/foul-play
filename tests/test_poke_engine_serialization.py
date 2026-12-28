@@ -304,3 +304,44 @@ class TestFindBestMoveSmoke:
             "switch heatran",
         }
         assert choice.removesuffix("-tera") in legal_options
+
+
+class TestMoreThanFourMoves:
+    MOVES = ["uturn", "taunt", "earthquake", "toxic", "roost"]
+
+    def _battle(self, last_used, used_since_switch_in):
+        battle = small_battle()
+        pkmn = real_pkmn("gligar", 100, "immunity", "leftovers", self.MOVES)
+        pkmn.moves_used_since_switch_in = set(used_since_switch_in)
+        battle.opponent.active = pkmn
+        battle.opponent.last_used_move = LastUsedMove("gligar", last_used, 1)
+        return battle
+
+    @pytest.mark.parametrize(
+        "last_used, used_since_switch_in, moves, index",
+        [
+            ("roost", MOVES[1:], ["taunt", "earthquake", "toxic", "roost"], "3"),
+            ("roost", ["roost"], ["uturn", "taunt", "earthquake", "roost"], "3"),
+            ("roost", [], ["uturn", "taunt", "earthquake", "roost"], "3"),
+            ("toxic", ["toxic", "roost"], ["uturn", "taunt", "toxic", "roost"], "2"),
+        ],
+    )
+    def test_keeps_the_moves_that_were_just_used(
+        self, last_used, used_since_switch_in, moves, index
+    ):
+        state = battle_to_poke_engine_state(
+            self._battle(last_used, used_since_switch_in)
+        )
+        side = state.side_two
+        assert moves == [m.id.lower() for m in side.pokemon[0].moves]
+        assert "move:{}".format(index) == side.last_used_move
+        # the engine panics here if the index is out of range
+        PokeEngineState.from_string(state.to_string())
+
+    def test_reserve_pokemon(self):
+        battle = small_battle()
+        battle.opponent.reserve = [
+            real_pkmn("gligar", 100, "immunity", "leftovers", self.MOVES)
+        ]
+        state = battle_to_poke_engine_state(battle)
+        assert 4 == len(state.side_two.pokemon[1].moves)

@@ -11035,6 +11035,40 @@ class TestGuessesAboutTheOpponent:
         assert 91 == self._speed_range(paralyzed, slowed, bot_first=True).max
 
 
+class TestMovesOfUndetectedZoroark:
+    def moves_after(self, *used, known=("uturn",)):
+        battle = Battle(None)
+        battle.generation = "gen5"
+        battle.mode = StandardBattleMode()
+        battle.user.name = "p1"
+        battle.opponent.name = "p2"
+        battle.user.active = Pokemon("pikachu", 100)
+        battle.user.last_selected_move = LastUsedMove("pikachu", "tackle", 0)
+        battle.opponent.active = Pokemon("gligar", 100)
+        for name in known:
+            battle.opponent.active.add_move(name)
+        battle.msg_list = ["|move|p2a: Gligar|{}|p1a: Pikachu".format(m) for m in used]
+        process_battle_updates(battle)
+        return [m.name for m in battle.opponent.active.moves]
+
+    def test_forgotten_once_the_pokemon_used_four_others(self):
+        moves = ["taunt", "earthquake", "toxic", "roost"]
+        assert moves == self.moves_after("Taunt", "Earthquake", "Toxic", "Roost")
+
+    def test_forgotten_when_the_last_of_the_four_was_known_already(self):
+        moves = ["taunt", "earthquake", "toxic", "roost"]
+        used = ("Roost", "Taunt", "Earthquake", "Toxic")
+        assert moves == self.moves_after(*used, known=("uturn", *moves[:3]))
+
+    def test_kept_while_it_can_be_its_own(self):
+        moves = ["uturn", "taunt", "earthquake", "toxic"]
+        assert moves == self.moves_after("Taunt", "Earthquake", "Toxic")
+
+    def test_unclear_which_one_is_wrong(self):
+        known = ("uturn", "taunt", "earthquake", "toxic")
+        assert [*known, "roost"] == self.moves_after("Roost", known=known)
+
+
 class TestTrapped:
     MEAN_LOOK = [
         "|move|p1a: Umbreon|Mean Look|p2a: Garchomp",

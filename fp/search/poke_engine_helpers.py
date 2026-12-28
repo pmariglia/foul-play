@@ -35,6 +35,28 @@ def status_to_string(status):
     raise ValueError(f"Unknown status: {status}")
 
 
+def truncate_moves(pkmn: Pokemon, last_used_move: str = ""):
+    """
+    The engine only has room for 4 moves. More can be known, e.g. from a zoroark that was disguised as
+    this pokemon. The ones used since it switched in are the most certain to be its own
+    """
+    if len(pkmn.moves) <= 4:
+        return
+
+    logger.warning(
+        "More than 4 moves on pokemon: {} moves: {}".format(
+            pkmn.name, [m.name for m in pkmn.moves]
+        )
+    )
+    used = pkmn.used_since_switch_in()
+    by_certainty = sorted(
+        pkmn.moves, key=lambda m: (m.name != last_used_move, m not in used)
+    )
+    kept = by_certainty[:4]
+    pkmn.moves = [m for m in pkmn.moves if m in kept]
+    logger.warning("Truncating moves to {}".format([m.name for m in pkmn.moves]))
+
+
 def pokemon_to_poke_engine_pkmn(pkmn: Pokemon):
     """
     id,level,type0,type1,hp,maxhp,ability,item,atk,def,spa,spd,spe,atkb,defb,spab,spdb,speb,accb,evab,status,subhp,restturns
@@ -63,15 +85,8 @@ def pokemon_to_poke_engine_pkmn(pkmn: Pokemon):
         base_types = (base_types[0], "typeless")
     if len(pkmn.types) == 1:
         pkmn.types = (pkmn.types[0], "typeless")
+    truncate_moves(pkmn)
     num_moves = len(pkmn.moves)
-    if num_moves > 4:
-        logger.warning(
-            "More than 4 moves on pokemon: {} moves: {}".format(
-                pkmn.name, [m.name for m in pkmn.moves]
-            )
-        )
-        logger.warning("Truncating moves to first 4")
-        pkmn.moves = pkmn.moves[:4]
 
     pkmn_moves = [
         PokeEngineMove(id=str(m.name), disabled=m.disabled, pp=m.current_pp)
@@ -127,6 +142,8 @@ def battler_to_poke_engine_side(
     battler: Battler, force_switch=False, stayed_in_on_switchout_move=False
 ):
     num_reserves = len(battler.reserve)
+    # the engine refers to the last used move by its index, so this has to come first
+    truncate_moves(battler.active, last_used_move=battler.last_used_move.move)
     last_used_move = "move:none"
     if battler.last_used_move.move.startswith("switch "):
         last_used_move = "switch:0"
