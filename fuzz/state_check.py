@@ -203,7 +203,8 @@ def _compare_side(
             battler.side_conditions[constants.PROTECT],
             round(math.log(stall, 2 if ps["gen"] <= 5 else 3)),
         )
-    if ps_active["status"] == constants.Status.TOXIC:
+    # gen2 does not have the stage, it counts in a volatile instead
+    if ps_active["status"] == constants.Status.TOXIC and "toxicStage" in ps_active:
         yield from compare(
             "toxic count",
             battler.side_conditions[constants.TOXIC_COUNT],

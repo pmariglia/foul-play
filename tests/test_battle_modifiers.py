@@ -10796,3 +10796,90 @@ class TestLockedMove:
         ]
         process_battle_updates(self.battle)
         assert [] == self.battle.user.active.volatile_statuses
+
+
+class TestTrapped:
+    MEAN_LOOK = [
+        "|move|p1a: Umbreon|Mean Look|p2a: Garchomp",
+        "|-activate|p2a: Garchomp|trapped",
+    ]
+    JAW_LOCK = [
+        "|move|p1a: Umbreon|Jaw Lock|p2a: Garchomp",
+        "|-damage|p2a: Garchomp|90/100",
+        "|-activate|p1a: Umbreon|trapped",
+        "|-activate|p2a: Garchomp|trapped",
+    ]
+    NO_RETREAT = [
+        "|move|p2a: Garchomp|No Retreat|p2a: Garchomp",
+        "|-activate|p2a: Garchomp|trapped",
+        "|-start|p2a: Garchomp|move: No Retreat",
+    ]
+    USER_SWITCHES = ["|switch|p1a: Weedle|Weedle, L100|100/100"]
+    USER_FAINTS = ["|-damage|p1a: Umbreon|0 fnt", "|faint|p1a: Umbreon"]
+    USER_BATON_PASSES = ["|switch|p1a: Weedle|Weedle, L100|100/100|[from] Baton Pass"]
+    OPPONENT_SWITCHES = ["|switch|p2a: Caterpie|Caterpie, L100|100/100"]
+    OPPONENT_BATON_PASSES = [
+        "|switch|p2a: Caterpie|Caterpie, L100|100/100|[from] Baton Pass"
+    ]
+
+    @pytest.fixture(autouse=True)
+    def _setup(self):
+        self.battle = Battle(None)
+        self.battle.generation = "gen9"
+        self.battle.mode = StandardBattleMode()
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.battle.user.active = Pokemon("umbreon", 100)
+        self.battle.user.reserve = [Pokemon("weedle", 100)]
+        self.battle.user.last_selected_move = LastUsedMove("umbreon", "meanlook", 0)
+        self.battle.opponent.active = Pokemon("garchomp", 100)
+        self.battle.opponent.reserve = [Pokemon("caterpie", 100)]
+
+    def trapped_after(self, *messages):
+        """Whether the user's and the opponent's active pokemon are trapped"""
+        for chunk in messages:
+            self.battle.msg_list = list(chunk)
+            process_battle_updates(self.battle)
+        result = []
+        for side in (self.battle.user, self.battle.opponent):
+            assert side.active.volatile_statuses.count(constants.TRAPPED) <= 1
+            result.append(constants.TRAPPED in side.active.volatile_statuses)
+        return tuple(result)
+
+    @pytest.mark.parametrize(
+        "messages, expected",
+        [
+            ([MEAN_LOOK], (False, True)),
+            ([JAW_LOCK], (True, True)),
+            ([NO_RETREAT], (False, True)),
+            ([MEAN_LOOK, USER_SWITCHES], (False, False)),
+            ([MEAN_LOOK, USER_FAINTS], (False, False)),
+            ([JAW_LOCK, USER_FAINTS], (True, False)),
+            ([JAW_LOCK, OPPONENT_SWITCHES], (False, False)),
+            ([NO_RETREAT, USER_SWITCHES], (False, True)),
+            ([NO_RETREAT, USER_FAINTS], (False, True)),
+            ([NO_RETREAT, OPPONENT_SWITCHES], (False, False)),
+        ],
+    )
+    def test_trapped(self, messages, expected):
+        assert expected == self.trapped_after(*messages)
+
+    @pytest.mark.parametrize(
+        "generation, expected", [("gen4", True), ("gen7", True), ("gen9", False)]
+    )
+    def test_trapped_pokemon_uses_baton_pass(self, generation, expected):
+        self.battle.generation = generation
+        assert (False, expected) == self.trapped_after(
+            self.MEAN_LOOK, self.OPPONENT_BATON_PASSES
+        )
+        assert "caterpie" == self.battle.opponent.active.name
+
+    @pytest.mark.parametrize(
+        "generation, expected", [("gen4", True), ("gen5", False), ("gen9", False)]
+    )
+    def test_trapper_uses_baton_pass(self, generation, expected):
+        self.battle.generation = generation
+        assert (False, expected) == self.trapped_after(
+            self.MEAN_LOOK, self.USER_BATON_PASSES
+        )
+        assert "weedle" == self.battle.user.active.name

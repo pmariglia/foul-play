@@ -53,6 +53,11 @@ class GenerationMechanics:
     # being blocked by protect does not end it either
     locked_move_ends_at_end_of_turn: bool = False
 
+    # whether the pokemon that baton pass is used on is trapped if the user was
+    baton_pass_passes_trapped: bool = False
+    # whether a pokemon stays trapped when the pokemon that trapped it uses baton pass
+    baton_pass_keeps_opponent_trapped: bool = False
+
     # gen3-5 weather set by an ability lasts forever
     ability_weather_is_permanent: bool = False
 
@@ -107,7 +112,12 @@ GEN9CHAMPIONS = replace(
     max_pp=_champions_max_pp,
 )
 GEN8 = replace(GEN9)
-GEN7 = replace(GEN8, heavy_duty_boots_exists=False, megas_exist=True)
+GEN7 = replace(
+    GEN8,
+    heavy_duty_boots_exists=False,
+    megas_exist=True,
+    baton_pass_passes_trapped=True,
+)
 GEN6 = replace(GEN7, paralysis_speed_divisor=4, request_has_current_ability=False)
 GEN5 = replace(
     GEN6,
@@ -123,6 +133,7 @@ GEN4 = replace(
     rest_turns_reset_on_switch=False,
     taunt_duration_increments_end_of_turn=True,
     simple_doubles_effective_stages=True,
+    baton_pass_keeps_opponent_trapped=True,
     locked_move_ends_at_end_of_turn=True,
 )
 GEN3 = replace(

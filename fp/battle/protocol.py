@@ -120,6 +120,17 @@ def remove_locked_move(pkmn):
     pkmn.volatile_status_durations[constants.LOCKED_MOVE] = 0
 
 
+def release_trapped_pokemon(pkmn):
+    """To be called when the pokemon that trapped `pkmn` is no longer active"""
+    # no retreat traps its user, it does not depend on the opposing pokemon
+    if (
+        constants.TRAPPED in pkmn.volatile_statuses
+        and constants.NO_RETREAT not in pkmn.volatile_statuses
+    ):
+        logger.info("{} is no longer trapped".format(pkmn.name))
+        remove_volatile(pkmn, constants.TRAPPED)
+
+
 def unlikely_to_have_choice_item(move_name):
     try:
         move_dict = all_move_json[move_name]
@@ -265,6 +276,12 @@ def switch_or_drag(battle, msg: Switch):
             if constants.GASTRO_ACID in side.active.volatile_statuses:
                 logger.info("Baton passing, preserving gastroacid")
                 switch_keep_volatiles.append(constants.GASTRO_ACID)
+            if (
+                battle.gen.baton_pass_passes_trapped
+                and constants.TRAPPED in side.active.volatile_statuses
+            ):
+                logger.info("Baton passing, preserving trapped")
+                switch_keep_volatiles.append(constants.TRAPPED)
         elif kwargs.is_from("shedtail"):
             side.shed_tailing = False
 
@@ -328,6 +345,11 @@ def switch_or_drag(battle, msg: Switch):
         # reset the volatile statuses of the pokemon being replaced
         side.active.volatile_statuses.clear()
         side.active.volatile_status_durations.clear()
+
+        if other_side.active is not None and not (
+            kwargs.is_from("batonpass") and battle.gen.baton_pass_keeps_opponent_trapped
+        ):
+            release_trapped_pokemon(other_side.active)
 
         # reset toxic count for this side
         side.side_conditions[constants.TOXIC_COUNT] = 0
@@ -680,6 +702,7 @@ def _heal_or_damage(battle, msg: Heal | Damage):
 def faint(battle, msg: Faint):
     side = battle.side(msg.pokemon.side)
     side.active.hp = 0
+    release_trapped_pokemon(battle.other_side(side).active)
 
 
 def fail(battle, msg: Fail):
@@ -1151,6 +1174,13 @@ def activate(battle, msg: Activate):
             )
         )
         pkmn.substitute_hit = True
+
+    # |-activate|p1a: Aggron|trapped
+    if effect.id == constants.TRAPPED and (
+        constants.TRAPPED not in pkmn.volatile_statuses
+    ):
+        logger.info("{} is trapped".format(pkmn.name))
+        pkmn.volatile_statuses.append(constants.TRAPPED)
 
     # |-activate|p2a: Gengar|move: Poltergeist|Leftovers
     if effect.kind == EffectKind.MOVE and effect.id == "poltergeist":
