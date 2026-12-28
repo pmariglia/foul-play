@@ -213,6 +213,19 @@ def _ability_from_request(request_pkmn: RequestPokemon) -> str | None:
     return request_pkmn.base_ability
 
 
+def _current_ability(pkmn: "Pokemon", request_pkmn: RequestPokemon) -> str | None:
+    # when the request does not have the current ability, a temporary one (e.g. from trace or
+    # transform) is only known from the protocol messages. It is None if transform copied a
+    # pokemon whose ability is unknown
+    if (
+        not current_generation_mechanics().request_has_current_ability
+        and pkmn.original_ability is not None
+        and pkmn.ability != pkmn.original_ability
+    ):
+        return pkmn.ability
+    return _ability_from_request(request_pkmn)
+
+
 class Battler:
     def __init__(self):
         self.active = None
@@ -421,7 +434,7 @@ class Battler:
             pkmn.hp = request_pkmn.condition.hp
             pkmn.max_hp = request_pkmn.condition.max_hp
             pkmn.status = request_pkmn.condition.status
-            pkmn.ability = _ability_from_request(request_pkmn)
+            pkmn.ability = _current_ability(pkmn, request_pkmn)
             pkmn.item = request_pkmn.item or None
             if constants.TRANSFORM in pkmn.volatile_statuses:
                 # PS keeps the pokemon's own stats in the request while it is transformed.

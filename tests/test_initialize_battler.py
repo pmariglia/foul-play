@@ -1,6 +1,7 @@
 import pytest
 
 from fp import constants
+from fp.config import FoulPlayConfig
 from fp.battle.state import Battler, Move, LastUsedMove
 from fp.battle.state import Pokemon
 from fp.battle.request import Request
@@ -690,3 +691,66 @@ class TestUpdateFromRequestJson:
         self.battler.update_from_request(Request.from_json(request_dict))
 
         assert 16 == rattata.get_move("tackle").current_pp
+
+
+class TestAbilityFromRequest:
+    """gen1-6 requests only have the base ability, later ones also have the current ability"""
+
+    def update(self, generation, tracked, original, **request_abilities):
+        FoulPlayConfig.pokemon_format = "{}randombattle".format(generation)
+        battler = Battler()
+        battler.active = Pokemon("gardevoir", 80)
+        battler.active.ability = tracked
+        battler.active.original_ability = original
+        battler.update_from_request(
+            Request.from_json(
+                {
+                    "rqid": 1,
+                    "side": {
+                        "id": "p1",
+                        "pokemon": [
+                            {
+                                "ident": "p1: Gardevoir",
+                                "details": "Gardevoir, L80, F",
+                                "condition": "200/200",
+                                "active": True,
+                                "stats": {},
+                                "moves": [],
+                                "item": "",
+                                **request_abilities,
+                            }
+                        ],
+                    },
+                }
+            )
+        )
+        return battler.active.ability
+
+    @pytest.mark.parametrize("generation", ["gen3", "gen4", "gen5", "gen6"])
+    def test_keeps_a_temporary_ability(self, generation):
+        assert "levitate" == self.update(
+            generation, "levitate", "trace", baseAbility="trace"
+        )
+
+    @pytest.mark.parametrize(
+        "ability, original_ability",
+        [
+            (None, None),  # e.g. after a forme change
+            ("trace", None),  # tracked from before it mega-evolved
+            ("trace", "trace"),
+        ],
+    )
+    def test_uses_the_base_ability_without_a_temporary_one(
+        self, ability, original_ability
+    ):
+        assert "pixilate" == self.update(
+            "gen6", ability, original_ability, baseAbility="pixilate"
+        )
+
+    def test_unknown_after_transforming_into_an_unknown_ability(self):
+        assert self.update("gen4", None, "limber", baseAbility="limber") is None
+
+    def test_request_is_right_when_it_has_the_current_ability(self):
+        assert "levitate" == self.update(
+            "gen7", "pressure", "trace", baseAbility="trace", ability="levitate"
+        )

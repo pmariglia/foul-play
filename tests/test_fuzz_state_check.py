@@ -3,6 +3,7 @@ from copy import deepcopy
 import pytest
 
 from fp import constants
+from fp.config import FoulPlayConfig
 from fp.battle.request import Request
 from fp.battle.state import Battle, Pokemon
 from fuzz.detectors import ProtocolObserver, Severity
@@ -251,6 +252,19 @@ class TestUser:
         # the opponent's stats are an estimate, so they do not have to be exact
         battle.user.active.stats[constants.ATTACK] = 310
         assert keys(battle, ps) == set()
+
+    def test_unknown_ability_is_only_allowed_while_transformed(
+        self, battle, ps, monkeypatch
+    ):
+        monkeypatch.setattr(FoulPlayConfig, "pokemon_format", "gen4ou")
+        active = battle.user.active
+        active.ability = None
+        active.original_ability = "limber"
+        assert "user ability" in keys(battle, ps)
+        ps["sides"]["p1"]["pokemon"][0]["transformed"] = True
+        assert "user ability" not in keys(battle, ps)
+        active.ability = "intimidate"
+        assert "user ability" in keys(battle, ps)
 
     def test_missing_reserve_move(self, battle, ps):
         ps["sides"]["p1"]["pokemon"][1]["moves"].append({"id": "fly", "pp": 24})

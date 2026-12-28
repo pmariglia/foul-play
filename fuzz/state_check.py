@@ -310,9 +310,12 @@ def _compare_user_pokemon(
     yield from compare(
         "item", _none_if_empty(pkmn.item), _none_if_empty(ps_pkmn["item"])
     )
-    yield from compare(
-        "ability", _none_if_empty(pkmn.ability), _none_if_empty(ps_pkmn["ability"])
-    )
+    # gen1-6 requests do not have the current ability, so it is unknown after transforming into a
+    # pokemon whose ability is unknown
+    if pkmn.ability is not None or not ps_pkmn["transformed"]:
+        yield from compare(
+            "ability", _none_if_empty(pkmn.ability), _none_if_empty(ps_pkmn["ability"])
+        )
     if ps_pkmn["teraType"]:
         yield from compare("tera type", pkmn.tera_type, ps_pkmn["teraType"])
     stats = {s: pkmn.stats[constants.STAT_ABBREVIATION_LOOKUPS[s]] for s in STAT_NAMES}
