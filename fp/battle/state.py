@@ -313,6 +313,10 @@ class Battler:
             )
         zoroark.moves_used_since_switch_in = disguise.moves_used_since_switch_in
 
+        # zoroark does not have the pressure of the pokemon it was disguised as
+        for pressured_move in disguise.pressured_moves:
+            pressured_move.current_pp += 1
+
         zoroark.hp = zoroark.max_hp * disguise.hp / disguise.max_hp
         for attribute in (
             "status",
@@ -720,6 +724,9 @@ class Pokemon:
         self.unknown_forme = False
 
         self.moves_used_since_switch_in = set()
+        # the opposing moves that lost an extra pp to this pokemon's pressure since it switched in,
+        # one entry for each pp
+        self.pressured_moves = []
         self.acted_since_switch_in = False
         self.zoroark_disguised_as = None
         # a copy of this pokemon from before it switched in, see `Battler.reveal_zoroark`

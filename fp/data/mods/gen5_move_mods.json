@@ -178,5 +178,8 @@
       "chance": 30,
       "status": "tox"
     }
+  },
+  "naturepower": {
+    "target": "self"
   }
 }

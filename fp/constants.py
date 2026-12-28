@@ -88,6 +88,7 @@ class MoveTarget(StrEnum):
 
 CATEGORY = "category"
 TARGET = "target"
+FLAGS = "flags"
 
 DAMAGING_CATEGORIES = [MoveCategory.PHYSICAL, MoveCategory.SPECIAL]
 

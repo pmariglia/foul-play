@@ -2296,6 +2296,88 @@ class TestMove:
 
         assert 3 == m.current_pp
 
+    @pytest.mark.parametrize(
+        "move_name, pp_used",
+        [
+            ("earthquake", 2),
+            ("toxic", 2),
+            ("raindance", 2),
+            ("stealthrock", 2),
+            ("spikes", 2),
+            ("terablast", 2),
+            ("stickyweb", 1),
+            ("recover", 1),
+            ("swordsdance", 1),
+            ("protect", 1),
+            ("reflect", 1),
+            ("healbell", 1),
+            ("sleeptalk", 1),
+        ],
+    )
+    def test_pressure_only_affects_moves_that_target_the_opposing_pokemon(
+        self, move_name, pp_used
+    ):
+        self.battle.user.active.ability = "pressure"
+        split_msg = ["", "move", "p2a: Caterpie", move_name, ""]
+
+        move(self.battle, parse_as(protocol_messages.Move, split_msg))
+
+        m = self.battle.opponent.active.get_move(move_name)
+        assert pp_used == m.max_pp - m.current_pp
+
+    def test_pressure_does_not_make_the_pp_negative(self):
+        self.battle.user.active.ability = "pressure"
+        self.battle.opponent.active.add_move("stringshot").current_pp = 1
+        split_msg = ["", "move", "p2a: Caterpie", "String Shot", ""]
+
+        move(self.battle, parse_as(protocol_messages.Move, split_msg))
+
+        assert 0 == self.battle.opponent.active.get_move("stringshot").current_pp
+        assert [] == self.battle.user.active.pressured_moves
+
+    @pytest.mark.parametrize("types, pp_used", [(["ghost"], 2), (["bug"], 1)])
+    def test_pressure_only_affects_curse_from_a_ghost(self, types, pp_used):
+        self.battle.user.active.ability = "pressure"
+        self.battle.opponent.active.types = types
+        split_msg = ["", "move", "p2a: Caterpie", "Curse", ""]
+
+        move(self.battle, parse_as(protocol_messages.Move, split_msg))
+
+        m = self.battle.opponent.active.get_move("curse")
+        assert pp_used == m.max_pp - m.current_pp
+
+    @pytest.mark.parametrize("called, pp_used", [("Earthquake", 2), ("Recover", 1)])
+    def test_pressure_takes_pp_from_the_move_that_called_the_move(
+        self, called, pp_used
+    ):
+        self.battle.user.active.ability = "pressure"
+        for split_msg in (
+            ["", "move", "p2a: Caterpie", "Sleep Talk", "p2a: Caterpie"],
+            ["", "move", "p2a: Caterpie", called, "", "[from] move: Sleep Talk"],
+        ):
+            move(self.battle, parse_as(protocol_messages.Move, split_msg))
+
+        sleeptalk = self.battle.opponent.active.get_move("sleeptalk")
+        assert pp_used == sleeptalk.max_pp - sleeptalk.current_pp
+        called_move = self.battle.opponent.active.get_move(called)
+        assert called_move.max_pp == called_move.current_pp
+
+    @pytest.mark.parametrize("reason", ["fainted", "gastroacid", "neutralizinggas"])
+    def test_pressure_has_no_effect_when_it_is_not_active(self, reason):
+        self.battle.user.active.ability = "pressure"
+        if reason == "fainted":
+            self.battle.user.active.hp = 0
+        elif reason == "gastroacid":
+            self.battle.user.active.volatile_statuses.append("gastroacid")
+        else:
+            self.battle.opponent.active.ability = "neutralizinggas"
+        split_msg = ["", "move", "p2a: Caterpie", "String Shot", ""]
+
+        move(self.battle, parse_as(protocol_messages.Move, split_msg))
+
+        m = self.battle.opponent.active.get_move("stringshot")
+        assert 1 == m.max_pp - m.current_pp
+
     def test_properly_sets_last_used_move(self):
         split_msg = ["", "move", "p2a: Caterpie", "String Shot"]
 
@@ -10398,6 +10480,24 @@ class TestRevealZoroark:
         assert self.zoroark.max_hp * 0.3 == pytest.approx(self.zoroark.hp)
         assert 0 == self.garchomp.boosts[constants.ATTACK]
         assert "leftovers" == self.garchomp.item
+
+    def test_pp_taken_by_the_pressure_of_the_disguise_is_given_back(self, reveal):
+        self.garchomp.ability = "pressure"
+        thunderbolt = self.battle.user.active.add_move("thunderbolt")
+        # used against the real garchomp
+        self.battle.opponent.active = self.garchomp
+        self.apply("|move|p1a: Pikachu|Thunderbolt|p2a: Garchomp")
+        assert 2 == thunderbolt.max_pp - thunderbolt.current_pp
+
+        self.apply(
+            "|switch|p2a: Weedle|Weedle, L100|100/100",
+            "|switch|p2a: Garchomp|Garchomp, L100|60/100 par",
+        )
+        self.apply("|move|p1a: Pikachu|Thunderbolt|p2a: Garchomp")
+        assert 4 == thunderbolt.max_pp - thunderbolt.current_pp
+        reveal()
+        assert 3 == thunderbolt.max_pp - thunderbolt.current_pp
+        assert "pressure" == self.garchomp.ability
 
     def test_move_known_from_before_and_its_pp(self, reveal):
         used = self.garchomp.get_move("earthquake")

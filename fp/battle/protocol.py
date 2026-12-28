@@ -311,6 +311,7 @@ def switch_or_drag(battle, msg: Switch):
         side.active.gen_3_consecutive_sleep_talks = 0
 
         side.active.moves_used_since_switch_in.clear()
+        side.active.pressured_moves.clear()
         side.active.acted_since_switch_in = False
 
         # reset the boost of the pokemon being replaced
@@ -684,6 +685,65 @@ def fail(battle, msg: Fail):
         ability_side.active.ability = ability
 
 
+# moves that use another move: pressure takes its extra pp from the calling move
+MOVE_CALLING_MOVES = {
+    "assist",
+    "copycat",
+    "mefirst",
+    "metronome",
+    "mirrormove",
+    "naturepower",
+    "sleeptalk",
+}
+
+# pressure only affects moves that target the pokemon that has it
+TARGETS_UNAFFECTED_BY_PRESSURE = {
+    "self",
+    "allySide",
+    "allyTeam",
+    "allies",
+    "adjacentAlly",
+    "adjacentAllyOrSelf",
+    "foeSide",
+}
+
+
+def _pressure_applies(pkmn, opposing_pkmn, move_name: str) -> bool:
+    if (
+        opposing_pkmn is None
+        or opposing_pkmn.ability != "pressure"
+        or opposing_pkmn.hp <= 0
+        or constants.GASTRO_ACID in opposing_pkmn.volatile_statuses
+        or pkmn.ability == "neutralizinggas"
+    ):
+        return False
+
+    # curse targets the user unless it is a ghost
+    if move_name == "curse":
+        return pkmn.has_type("ghost")
+
+    move_json = all_move_json.get(move_name)
+    # a z-move whose base move is unknown
+    if move_json is None:
+        return True
+
+    # some moves are affected even though they do not target the opposing pokemon, e.g. stealth rock
+    return (
+        "mustpressure" in move_json[constants.FLAGS]
+        or move_json[constants.TARGET] not in TARGETS_UNAFFECTED_BY_PRESSURE
+    )
+
+
+def _decrement_pp_for_pressure(opposing_pkmn, move_object):
+    # the move itself used the last pp
+    if move_object.current_pp <= 0:
+        return
+
+    move_object.current_pp -= 1
+    # this is undone if `opposing_pkmn` turns out to be a zoroark in disguise
+    opposing_pkmn.pressured_moves.append(move_object)
+
+
 def move(battle, msg: Move):
     side = battle.side(msg.user.side)
     pkmn = side.active
@@ -781,6 +841,18 @@ def move(battle, msg: Move):
             )
             pkmn.volatile_statuses.append("gen1paralysisnullify")
 
+    if kwargs.from_ is not None and kwargs.from_.id in MOVE_CALLING_MOVES:
+        calling_move = pkmn.get_move(kwargs.from_.id)
+        if calling_move is not None and _pressure_applies(
+            pkmn, opposing_pkmn, move_name
+        ):
+            logger.info(
+                "Decrementing the PP of {}'s {} because of pressure".format(
+                    pkmn.name, calling_move.name
+                )
+            )
+            _decrement_pp_for_pressure(opposing_pkmn, calling_move)
+
     if from_sleeptalk:
         move_object = pkmn.get_move(move_name)
         if move_object is None and used_move is not None:
@@ -853,9 +925,8 @@ def move(battle, msg: Move):
         pkmn.moves_used_since_switch_in.add(move_name)
 
     # add the move to it's moves if it hasn't been seen
-    # decrement the PP by one
+    # decrement the PP by one, and by one more if it is affected by pressure
     # if the move is unknown, do nothing
-    pp_to_decrement = 2 if opposing_pkmn.ability == "pressure" else 1
     move_object = pkmn.get_move(move_name)
     if used_move is None:
         logger.info(
@@ -864,16 +935,15 @@ def move(battle, msg: Move):
             )
         )
     elif move_object is None:
-        new_move = pkmn.add_move(move_name)
-        if new_move is not None:
-            new_move.current_pp -= pp_to_decrement
+        move_object = pkmn.add_move(move_name)
     else:
-        move_object.current_pp -= pp_to_decrement
-        logger.info(
-            "{} already has the move {}. Decrementing the PP by {}".format(
-                pkmn.name, move_name, pp_to_decrement
-            )
-        )
+        logger.info("{} already has the move {}".format(pkmn.name, move_name))
+
+    if used_move is not None and move_object is not None:
+        move_object.current_pp -= 1
+        if _pressure_applies(pkmn, opposing_pkmn, move_name):
+            logger.info("{}'s {} is affected by pressure".format(pkmn.name, move_name))
+            _decrement_pp_for_pressure(opposing_pkmn, move_object)
 
     # if this pokemon used two different moves without switching,
     # set a flag to signify that it cannot have a choice item

@@ -102,5 +102,22 @@
   },
   "wrap": {
     "accuracy": 85
+  },
+  "imprison": {
+    "flags": {
+      "bypasssub": 1,
+      "metronome": 1,
+      "snatch": 1
+    }
+  },
+  "mirrormove": {
+    "target": "self"
+  },
+  "snatch": {
+    "flags": {
+      "bypasssub": 1,
+      "failcopycat": 1,
+      "noassist": 1
+    }
   }
 }
