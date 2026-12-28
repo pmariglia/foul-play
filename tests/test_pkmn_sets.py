@@ -63,6 +63,24 @@ class TestTeamDatasets:
         self.team_datasets.add_new_pokemon("azelf")
         assert len_after_pop == len(self.team_datasets.pkmn_sets["dragonite"])
 
+    @pytest.mark.parametrize("added_later", [False, True])
+    def test_possible_moves_include_those_of_removed_sets(self, added_later):
+        self.team_datasets.initialize(
+            FormatSpec.from_format_string("gen5ou"),
+            {"azelf"} if added_later else {"dragonite"},
+        )
+        if added_later:
+            self.team_datasets.add_new_pokemon("dragonite")
+        dragonite = Pokemon("dragonite", 100)
+        possible_moves = set(self.team_datasets.get_all_possible_moves(dragonite))
+        assert "outrage" in possible_moves
+
+        self.team_datasets.get_pkmn_sets_from_pkmn_name(dragonite).clear()
+
+        assert possible_moves == set(
+            self.team_datasets.get_all_possible_moves(dragonite)
+        )
+
 
 class TestSmogonDatasets:
     @pytest.fixture(autouse=True)
@@ -160,6 +178,15 @@ class TestRandomBattleTeamDatasets:
 
         assert removed not in self.datasets.get_pkmn_sets_from_pkmn_name(pkmn)
         assert removed not in self.datasets.get_all_remaining_sets(pkmn)
+
+    def test_possible_moves_include_those_of_removed_sets(self):
+        pkmn = Pokemon("volcanion", 79)
+        possible_moves = set(self.datasets.get_all_possible_moves(pkmn))
+        assert possible_moves
+
+        self.datasets.get_pkmn_sets_from_pkmn_name(pkmn).clear()
+
+        assert possible_moves == set(self.datasets.get_all_possible_moves(pkmn))
 
     def test_initialize_restores_removed_sets(self):
         pkmn = Pokemon("volcanion", 79)

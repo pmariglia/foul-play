@@ -1706,21 +1706,13 @@ class TestMove:
             FormatSpec.from_format_string("gen9battlefactory"),
             ["zoroarkhisui", "gyarados"],
         )  # gen9 RU should always have these pokemon
-        self.battle.mode.team_datasets.pkmn_sets["zoroarkhisui"] = [
-            PredictedPokemonSet(
-                pkmn_set=PokemonSet(
-                    ability="illusion",
-                    item="lifeorb",
-                    nature="timid",
-                    evs=(0, 0, 0, 252, 4, 252),
-                    tera_type="ghost",
-                    count=1,
-                ),
-                pkmn_moveset=PokemonMoveset(
-                    moves=["nastyplot", "terablast", "shadowball", "protect"],
-                ),
-            )
-        ]
+        zoroark_sets = {
+            "zoroarkhisui": {
+                "ghost|illusion|lifeorb|timid|0,0,0,252,4,252|nastyplot|terablast|shadowball|protect": 1
+            }
+        }
+        self.battle.mode.team_datasets.raw_pkmn_sets.update(zoroark_sets)
+        self.battle.mode.team_datasets._add_to_pkmn_sets(zoroark_sets)
 
         self.battle.opponent.reserve = [Pokemon("zoroarkhisui", 100)]
         self.battle.opponent.reserve[0].add_move("nastyplot")
@@ -1983,6 +1975,23 @@ class TestMove:
         move(self.battle, parse_as(protocol_messages.Move, split_msg))
 
         assert "tornadustherian" == self.battle.opponent.active.name
+        assert [] == self.battle.opponent.reserve
+
+    def test_does_not_infer_zoroark_if_the_sets_with_the_move_were_ruled_out(self):
+        # e.g. the damage of a previous move did not match any set that has u-turn
+        self.battle.mode = RandomBattleMode()
+        self.battle.generation = "gen5"
+        datasets = self.battle.mode.datasets
+        datasets.initialize(FormatSpec.from_format_string("gen5randombattle"))
+        self.battle.opponent.active = Pokemon("purugly", 89)
+        sets = datasets.get_pkmn_sets_from_pkmn_name(self.battle.opponent.active)
+        sets[:] = [s for s in sets if "uturn" not in s.pkmn_moveset.moves]
+        assert sets
+
+        split_msg = ["", "move", "p2a: Purugly", "U-turn", "p1a: Beartic"]
+        move(self.battle, parse_as(protocol_messages.Move, split_msg))
+
+        assert "purugly" == self.battle.opponent.active.name
         assert [] == self.battle.opponent.reserve
 
     def test_does_not_infer_zoroark_when_struggle(

@@ -169,6 +169,7 @@ class TeamDatasets(FullSetDatasets):
             self.raw_pkmn_moves[pkmn_name].append(
                 PokemonMoveset(moves=tuple(moves), count=count)
             )
+        self.raw_pkmn_sets[pkmn_name] = sets_dict[pkmn_name]
         self._add_to_pkmn_sets({pkmn_name: sets_dict[pkmn_name]})
 
     def get_all_remaining_sets(self, pkmn: Pokemon) -> list[PredictedPokemonSet]:
@@ -203,10 +204,11 @@ class TeamDatasets(FullSetDatasets):
             logger.warning("Called `get_all_possible_moves` when pkmn_sets was empty")
             return []
 
+        # uses the raw sets because `pkmn_sets` loses the sets that were ruled out during the battle:
+        # ruling out a set is a guess, it does not prove that a move is impossible
         possible_moves = set()
-        for pkmn_set in self.get_pkmn_sets_from_pkmn_name(pkmn):
-            for mv in pkmn_set.pkmn_moveset.moves:
-                possible_moves.add(mv)
+        for set_ in self.get_pkmn_by_name_in_dict(pkmn, self.raw_pkmn_sets):
+            possible_moves.update(set_.split("|")[5:])
 
         return list(possible_moves)
 
