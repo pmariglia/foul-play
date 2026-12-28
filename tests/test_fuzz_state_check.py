@@ -1,0 +1,352 @@
+from copy import deepcopy
+
+import pytest
+
+from fp import constants
+from fp.battle.request import Request
+from fp.battle.state import Battle, Pokemon
+from fuzz.detectors import ProtocolObserver, Severity
+from fuzz.state_check import StateChecker, compare
+
+STATS = {"atk": 200, "def": 180, "spa": 160, "spd": 170, "spe": 190}
+
+
+def ps_pokemon(species, **kwargs):
+    return {
+        "name": species.title(),
+        "species": [species],
+        "formes": [species],
+        "level": 80,
+        "hp": 250,
+        "maxhp": 250,
+        "status": "",
+        "toxicStage": 0,
+        "item": "leftovers",
+        "ability": "pressure",
+        "types": Pokemon(species, 80).types,
+        "teraType": "fire",
+        "terastallized": "",
+        "transformed": False,
+        "stats": dict(STATS),
+        "moves": [
+            {"id": "tackle", "pp": 56},
+            {"id": "protect", "pp": 16},
+            {"id": "toxic", "pp": 16},
+            {"id": "rest", "pp": 8},
+        ],
+        "active": False,
+        "disguised": False,
+        "unknowable": False,
+        **kwargs,
+    }
+
+
+def ps_side(active, reserve):
+    return {
+        "pokemon": [ps_pokemon(active, active=True), ps_pokemon(reserve)],
+        "boosts": {b: 0 for b in constants.STAT_ABBREVIATION_LOOKUPS},
+        "volatiles": {},
+        "sideConditions": {},
+        "slotConditions": {},
+        "looksLike": 0,
+    }
+
+
+@pytest.fixture
+def ps():
+    return {
+        "gen": 9,
+        "turn": 3,
+        "requestState": "move",
+        "weather": "",
+        "terrain": "",
+        "pseudoWeather": {},
+        "sides": {
+            "p1": ps_side("weedle", "caterpie"),
+            "p2": ps_side("pidgey", "rattata"),
+        },
+    }
+
+
+def request_for(ps_side_):
+    return Request.from_json(
+        {
+            "rqid": 5,
+            "active": [
+                {
+                    "moves": [
+                        {"move": m["id"], "id": m["id"], "pp": m["pp"]}
+                        for m in ps_side_["pokemon"][0]["moves"]
+                    ]
+                }
+            ],
+            "side": {
+                "id": "p1",
+                "pokemon": [
+                    {
+                        "ident": "p1: {}".format(p["name"]),
+                        "details": "{}, L80".format(p["name"]),
+                        "condition": "{}/{}".format(p["hp"], p["maxhp"]),
+                        "active": p["active"],
+                        "stats": p["stats"],
+                        "moves": [m["id"] for m in p["moves"]],
+                        "baseAbility": p["ability"],
+                        "ability": p["ability"],
+                        "item": p["item"],
+                        "teraType": p["teraType"],
+                    }
+                    for p in ps_side_["pokemon"]
+                ],
+            },
+        }
+    )
+
+
+@pytest.fixture
+def battle(ps):
+    """The bot is p1 and knows nothing about the opponent apart from its two pokemon"""
+    battle = Battle("battle-1")
+    battle.generation = "gen9"
+    battle.user.name = "p1"
+    battle.opponent.name = "p2"
+    battle.request = request_for(ps["sides"]["p1"])
+    battle.rqid = battle.request.rqid
+    battle.user.initialize_first_turn_user_from_request(battle.request)
+    battle.opponent.active = Pokemon("pidgey", 80)
+    battle.opponent.reserve = [Pokemon("rattata", 80)]
+    return battle
+
+
+def keys(battle, ps):
+    return {m.key for m in compare(battle, ps, "p1")}
+
+
+def test_correct_state_has_no_mismatches(battle, ps):
+    assert compare(battle, ps, "p1") == []
+
+
+class TestOpponent:
+    def test_true_claims_are_not_mismatches(self, battle, ps):
+        active = battle.opponent.active
+        active.item = "leftovers"
+        active.ability = "pressure"
+        active.tera_type = "fire"
+        active.add_move("tackle")
+        active.add_move("rest")
+        active.impossible_items.add("lifeorb")
+        active.impossible_abilities.add("intimidate")
+        assert keys(battle, ps) == set()
+
+    @pytest.mark.parametrize(
+        "attribute, value, key",
+        [
+            ("item", "lifeorb", "opponent item"),
+            ("item", None, "opponent item"),
+            ("ability", "keeneye", "opponent ability"),
+            ("tera_type", "water", "opponent tera type"),
+            ("impossible_items", {"leftovers"}, "opponent impossible item leftovers"),
+            (
+                "impossible_abilities",
+                {"pressure"},
+                "opponent impossible ability pressure",
+            ),
+            ("status", "par", "opponent status"),
+            ("hp", 0, "opponent fainted"),
+        ],
+    )
+    def test_false_claim(self, battle, ps, attribute, value, key):
+        setattr(battle.opponent.active, attribute, value)
+        assert key in keys(battle, ps)
+
+    def test_inferred_item_has_its_own_key(self, battle, ps):
+        battle.opponent.active.item = "choicescarf"
+        battle.opponent.active.item_inferred = True
+        assert keys(battle, ps) == {"opponent inferred item"}
+
+    def test_move_it_does_not_have(self, battle, ps):
+        battle.opponent.active.add_move("tackle")
+        battle.opponent.active.add_move("fly")
+        assert keys(battle, ps) == {"opponent moves"}
+
+    def test_false_claim_about_a_reserve_pokemon(self, battle, ps):
+        battle.opponent.reserve[0].item = "lifeorb"
+        assert keys(battle, ps) == {"opponent item"}
+
+    def test_pokemon_that_is_not_on_the_team(self, battle, ps):
+        battle.opponent.reserve.append(Pokemon("zoroark", 80))
+        assert keys(battle, ps) == {"opponent team"}
+
+    def test_hp_within_the_displayed_percentage(self, battle, ps):
+        battle.opponent.active.hp = battle.opponent.active.max_hp * 0.51
+        ps["sides"]["p2"]["pokemon"][0]["hp"] = 126  # 50.4%, shown as 51%
+        assert keys(battle, ps) == set()
+        ps["sides"]["p2"]["pokemon"][0]["hp"] = 150
+        assert keys(battle, ps) == {"opponent hp"}
+
+    def test_unseen_regenerator_healing_is_an_unknown(self, battle, ps):
+        battle.opponent.reserve[0].hp /= 2
+        assert keys(battle, ps) == {"opponent hp"}
+        ps["sides"]["p2"]["pokemon"][1]["ability"] = "regenerator"
+        assert keys(battle, ps) == set()
+
+    def test_speed_range(self, battle, ps):
+        stat_range = type(battle.opponent.active.speed_range)
+        battle.opponent.active.speed_range = stat_range(min=200, max=float("inf"))
+        assert keys(battle, ps) == {"opponent speed range"}
+        # the range ignores choice scarf, so 190 * 1.5 fits
+        ps["sides"]["p2"]["pokemon"][0]["item"] = "choicescarf"
+        assert keys(battle, ps) == set()
+
+
+class TestIllusion:
+    @pytest.fixture
+    def disguised(self, ps):
+        """Zoroark is out, looking like rattata"""
+        side = ps["sides"]["p2"]
+        zoroark = ps_pokemon("zoroark", active=True, disguised=True, unknowable=True)
+        side["pokemon"] = [zoroark, ps_pokemon("rattata", unknowable=True)]
+        side["looksLike"] = 1
+        return ps
+
+    def test_believing_the_disguise_is_fine(self, battle, disguised):
+        battle.opponent.active = Pokemon("rattata", 80)
+        battle.opponent.active.add_move("nightdaze")
+        battle.opponent.reserve = []
+        assert keys(battle, disguised) == set()
+
+    def test_seeing_through_the_disguise_is_fine(self, battle, disguised):
+        battle.opponent.active = Pokemon("zoroark", 80)
+        battle.opponent.reserve = [Pokemon("rattata", 80)]
+        assert keys(battle, disguised) == set()
+
+    def test_visible_hp_is_still_compared(self, battle, disguised):
+        battle.opponent.active = Pokemon("rattata", 80)
+        battle.opponent.active.hp /= 2
+        battle.opponent.reserve = []
+        assert keys(battle, disguised) == {"opponent hp"}
+
+    def test_wrongly_inferred_zoroark(self, battle, ps):
+        battle.opponent.active = Pokemon("zoroark", 80)
+        battle.opponent.reserve = []
+        assert keys(battle, ps) == {"opponent active", "opponent team"}
+
+
+class TestUser:
+    def test_unknown_is_a_mismatch(self, battle, ps):
+        battle.user.active.item = constants.UNKNOWN_ITEM
+        assert keys(battle, ps) == {"user tracked item"}
+
+    def test_request_is_applied_first(self, battle, ps):
+        battle.user.active.hp -= 10
+        # the search uses the request's hp, inference uses the tracked hp
+        assert keys(battle, ps) == {"user tracked hp"}
+
+    def test_stats_while_transformed(self, battle, ps):
+        battle.user.active.volatile_statuses.append(constants.TRANSFORM)
+        weedle = ps["sides"]["p1"]["pokemon"][0]
+        weedle["transformed"] = True
+        assert keys(battle, ps) == set()
+        weedle["stats"]["atk"] = 300
+        assert keys(battle, ps) == {"user stats"}
+
+    def test_missing_reserve_move(self, battle, ps):
+        ps["sides"]["p1"]["pokemon"][1]["moves"].append({"id": "fly", "pp": 24})
+        assert keys(battle, ps) == {"user moves"}
+
+    def test_does_not_change_the_battle(self, battle, ps):
+        battle.user.active.hp -= 10
+        before = battle.user.active.hp
+        compare(battle, ps, "p1")
+        assert battle.user.active.hp == before
+
+
+@pytest.mark.parametrize("who, side", [("user", "p1"), ("opponent", "p2")])
+class TestPublicState:
+    def test_boost(self, battle, ps, who, side):
+        ps["sides"][side]["boosts"]["spe"] = 1
+        assert keys(battle, ps) == {"{} boost spe".format(who)}
+        getattr(battle, who).active.boosts[constants.SPEED] = 1
+        assert keys(battle, ps) == set()
+
+    def test_volatile(self, battle, ps, who, side):
+        ps["sides"][side]["volatiles"]["confusion"] = {}
+        assert keys(battle, ps) == {"{} volatile confusion".format(who)}
+        getattr(battle, who).active.volatile_statuses.append("confusion")
+        assert keys(battle, ps) == set()
+        ps["sides"][side]["volatiles"].clear()
+        assert keys(battle, ps) == {"{} volatile confusion".format(who)}
+
+    @pytest.mark.parametrize(
+        "name, state, foul_play_name",
+        [
+            ("perishsong", {"duration": 2}, "perish2"),
+            ("protosynthesis", {"bestStat": "spe"}, "protosynthesisspe"),
+        ],
+    )
+    def test_differently_named_volatile(
+        self, battle, ps, who, side, name, state, foul_play_name
+    ):
+        ps["sides"][side]["volatiles"][name] = state
+        getattr(battle, who).active.volatile_statuses.append(foul_play_name)
+        assert keys(battle, ps) == set()
+
+    def test_side_condition_layers(self, battle, ps, who, side):
+        ps["sides"][side]["sideConditions"]["spikes"] = {"layers": 2}
+        assert keys(battle, ps) == {"{} side condition spikes".format(who)}
+        getattr(battle, who).side_conditions["spikes"] = 1
+        assert keys(battle, ps) == {"{} side condition spikes layers".format(who)}
+
+    def test_duration_that_depends_on_an_item_is_not_compared(
+        self, battle, ps, who, side
+    ):
+        ps["sides"][side]["sideConditions"]["reflect"] = {"duration": 7}
+        getattr(battle, who).side_conditions["reflect"] = 4
+        assert keys(battle, ps) == set()
+
+    def test_fixed_duration(self, battle, ps, who, side):
+        ps["sides"][side]["sideConditions"]["tailwind"] = {"duration": 3}
+        getattr(battle, who).side_conditions["tailwind"] = 2
+        assert keys(battle, ps) == {"{} side condition tailwind turns".format(who)}
+
+
+def test_weather_and_terrain(battle, ps):
+    battle.weather = constants.Weather.RAIN
+    ps["terrain"] = constants.Terrain.GRASSY
+    assert keys(battle, ps) == {"field weather", "field terrain"}
+
+
+class TestStateChecker:
+    @pytest.fixture
+    def observer(self):
+        return ProtocolObserver()
+
+    def counts(self, observer):
+        return {(f.severity, f.key): f.count for f in observer.findings}
+
+    def test_reports_a_mismatch_once_while_it_lasts(self, battle, ps, observer):
+        states = {rqid: deepcopy(ps) for rqid in range(5, 9)}
+        checker = StateChecker("p1", states, observer)
+        battle.opponent.active.item = "lifeorb"
+        checker.check(battle)
+        battle.rqid = 6
+        checker.check(battle)
+        assert self.counts(observer) == {(Severity.STATE, "opponent item"): 1}
+
+        battle.opponent.active.item = constants.UNKNOWN_ITEM
+        battle.rqid = 7
+        checker.check(battle)
+        battle.opponent.active.item = "lifeorb"
+        battle.rqid = 8
+        checker.check(battle)
+        assert self.counts(observer) == {(Severity.STATE, "opponent item"): 2}
+
+    def test_team_preview_is_skipped(self, battle, ps, observer):
+        ps["requestState"] = "teampreview"
+        battle.opponent.active = None
+        StateChecker("p1", {5: ps}, observer).check(battle)
+        assert self.counts(observer) == {}
+
+    def test_request_without_a_recorded_state_is_skipped(self, battle, observer):
+        # artifacts from before states were recorded
+        StateChecker("p1", {}, observer).check(battle)
+        assert self.counts(observer) == {}

@@ -51,8 +51,13 @@ def test_battle_seed_is_only_run_by_the_first_worker():
     assert [] == list(battle_plan(args, worker_id=1, jobs=2))
 
 
-def test_stop_on_defaults_to_error_drift_and_info():
-    assert {Severity.ERROR, Severity.DRIFT, Severity.INFO} == _args().stop_on
+def test_stop_on_defaults_to_error_state_drift_and_info():
+    assert {
+        Severity.ERROR,
+        Severity.STATE,
+        Severity.DRIFT,
+        Severity.INFO,
+    } == _args().stop_on
 
 
 def test_stop_on_rejects_new_signature():

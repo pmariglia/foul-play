@@ -34,6 +34,8 @@ from fuzz.allowlist import (
 class Severity(StrEnum):
     # foul-play crashed, stalled, or sent something PS rejected
     ERROR = "error"
+    # foul-play's battle state contradicts PS's
+    STATE = "state"
     # PS sent something foul-play does not know about
     DRIFT = "drift"
     # a protocol signature that is not in the baseline
@@ -44,7 +46,12 @@ class Severity(StrEnum):
     INFO = "info"
 
 
-FAILING_SEVERITIES = {Severity.ERROR, Severity.DRIFT, Severity.NEW_SIGNATURE}
+# a battle with a finding of one of these severities failed
+BATTLE_FAILING_SEVERITIES = {Severity.ERROR, Severity.STATE}
+FAILING_SEVERITIES = BATTLE_FAILING_SEVERITIES | {
+    Severity.DRIFT,
+    Severity.NEW_SIGNATURE,
+}
 
 
 @dataclass
@@ -135,6 +142,9 @@ class ProtocolObserver:
 
     def error(self, kind, key, detail, example=""):
         self._find(Severity.ERROR, kind, key, detail, example)
+
+    def state_mismatch(self, key, detail, example):
+        self._find(Severity.STATE, "state-mismatch", key, detail, example)
 
     def observe(self, frame: str):
         for line in frame.split("\n"):

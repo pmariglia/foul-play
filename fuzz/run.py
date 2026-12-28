@@ -78,8 +78,8 @@ def parse_args(argv=None):
     parser.add_argument(
         "--stop-on",
         type=parse_severities,
-        default="error,drift,info",
-        help="Comma separated severities that stop an --until-finding run (default: error,drift,info)",
+        default="error,state,drift,info",
+        help="Comma separated severities that stop an --until-finding run (default: error,state,drift,info)",
     )
     parser.add_argument(
         "--time-limit",

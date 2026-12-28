@@ -6,7 +6,8 @@ Two copies of foul-play's real battle loop (`fp.run_battle.pokemon_battle`) play
 an in-process PS simulator. The websocket is replaced by `FuzzClient` and the search by a random
 choice among the options foul-play derives from the request (`fuzz/policy.py`), so a battle takes
 well under a second. Every protocol line either bot receives is re-parsed with foul-play's parser
-and checked by `fuzz/detectors.py`.
+and checked by `fuzz/detectors.py`. At every request, each bot's battle state is also compared to
+the simulator's real state by `fuzz/state_check.py`.
 
 ## Setup
 
@@ -39,14 +40,14 @@ python -m fuzz.run ... --until-finding --time-limit 600           # give up afte
 python -m fuzz.run ... --until-finding --stop-on error,drift       # ignore foul-play's log warnings
 ```
 
-`--stop-on` takes the severities that end the run (default `error,drift,info`; `new-signature`
+`--stop-on` takes the severities that end the run (default `error,state,drift,info`; `new-signature`
 is only known once the run ends, so it cannot stop one). The battle that stopped the run always has
 its artifact written to `failures/`, and the summary prints the `fuzz.replay` commands for it. With
 `--jobs`, the other workers finish the battle they are in and stop. `--battles` still caps the run,
 and `--time-limit` also works without `--until-finding`. A given `--seed` plays the same battles
 either way.
 
-The exit code is non-zero when any `error`, `drift` or `new-signature` finding is reported, or
+The exit code is non-zero when any `error`, `state`, `drift` or `new-signature` finding is reported, or
 when `--until-finding` stopped on a finding.
 `fuzz/out/<timestamp>-<seed>/report.json` holds every finding, per-battle results, message counts
 and signatures. Battles with errors also write `failures/<format>-<seed>.json` containing the
@@ -61,7 +62,7 @@ python -m fuzz.run --ps-dir ../pokemon-showdown --formats gen7randombattle --bat
 
 ## Debugging a failure
 
-Every battle with an `error` writes `failures/<format>-<seed>.json`. Pass `--save-artifacts` to
+Every battle with an `error` or `state` finding writes `failures/<format>-<seed>.json`. Pass `--save-artifacts` to
 write one for every battle (into `battles/`), e.g. when re-running a `drift` finding's seed.
 
 Replay one bot's side of it through foul-play, without PS:
@@ -75,6 +76,8 @@ python -m fuzz.replay <artifact> --pdb                                         #
 The replay feeds the recorded frames to `fp.run_battle.pokemon_battle`, so it reproduces the
 failure while you change foul-play, and `breakpoint()` anywhere in `fp/` works. It reports the
 index and contents of the frame being handled when foul-play raised, plus any detector findings.
+The artifact also has PS's state at every request, so state mismatches are found again, and each one
+is printed with the frame it first appears at.
 
 To re-run the whole battle against live PS instead (e.g. after updating PS), use the seed from a
 finding's `first_battle` (`<format>:<seed>`) with `--battle-seed`.
@@ -84,12 +87,46 @@ finding's `first_battle` (`<format>:<seed>`) with `--battle-seed`.
 | severity        | meaning                                                                                                           |
 |-----------------|-------------------------------------------------------------------------------------------------------------------|
 | `error`         | foul-play raised, stalled, sent a choice PS rejected (`[Invalid choice]`, stale rqid), or a line failed to parse  |
+| `state`         | foul-play's battle state contradicts PS's, see [State mismatches](#state-mismatches)                              |
 | `drift`         | a message type, `[kwarg]` or `prefix: Effect` that foul-play does not parse and `fuzz/allowlist.py` does not list |
 | `new-signature` | a line shape (`type/positional-arity/kwargs`) or request JSON key path missing from `--baseline`                  |
 | `known-gap`     | a state-changing message foul-play is known to ignore (`KNOWN_UNHANDLED_MESSAGE_TYPES`)                           |
 | `info`          | foul-play logged a warning, grouped by call site                                                                  |
 
 When a `drift` finding turns out to be harmless, add it to `fuzz/allowlist.py` with a comment.
+
+## State mismatches
+
+The driver sends PS's real state along with every request, and `fuzz/state_check.py` compares it to
+foul-play's `Battle` once foul-play has processed the messages before that request. This includes
+the requests where a bot only waits for the other side.
+
+foul-play is a client, so its two sides are held to different standards:
+
+- **user**: everything has to be correct. It is compared after `update_from_request`, which is what
+  the search sees. `user tracked ...` is the value from before that, which only inference uses.
+- **opponent**: whatever foul-play claims has to be true. Not knowing something is fine: an
+  `unknownitem`, an ability of `None`, or fewer than 4 moves are never reported. Something that was
+  ruled out (`impossible_items`, `impossible_abilities`, `speed_range`) is a claim too.
+
+Boosts, volatiles, side conditions, weather and fields are public, so they have to be correct for
+both. Durations are only compared when they are always the same: trick room, tailwind, safeguard and
+mist.
+
+Some things are not compared:
+
+- pokemon involved in an Illusion that was never revealed, for the rest of the battle: nobody
+  watching could know which of the two was hurt. The hp, status, boosts and volatiles of whatever is
+  on the field still are.
+- volatiles that only one of the two uses for bookkeeping. They are listed with the reason at the
+  top of `fuzz/state_check.py`; add to that list when a mismatch turns out to be harmless.
+- `can_have_choice_item`, because foul-play also clears it when a choice item is merely unlikely.
+
+It cannot tell that foul-play should have inferred something but did not.
+
+A mismatch is counted once when it appears, not again on every turn it remains. The `example` says
+whose view it is, and what both sides have. To look only for other problems for a while, use
+`--stop-on error,drift,info`.
 
 ## Detecting upstream drift with a baseline
 
@@ -136,6 +173,7 @@ in foul-play's other logic, and occasionally in the fuzzer itself.
 | `fuzz/ps_driver.js` | a small Node process that runs PS's `sim.Battle` and frames its output the way `server/room-battle.ts` does |
 | `fuzz/policy.py`    | picks a random move instead of running the search (`fp.modes.base.async_pick_move`)            |
 | `fuzz/detectors.py` | checks every line and request the bots receive (`ProtocolObserver`) and collects foul-play's log warnings |
+| `fuzz/state_check.py` | compares foul-play's battle state to PS's at every request                                   |
 | `fuzz/allowlist.py` | message types and keyword arguments that are known and deliberately ignored                    |
 | `fuzz/replay.py`    | plays one side's recorded messages back through foul-play, without PS                          |
 
@@ -158,7 +196,7 @@ Most bugs it finds are in these foul-play modules:
   recording, written for every battle that had an error.
 - `message_counts` and `signatures` feed the baseline comparison and can usually be ignored.
 
-Only `error`, `drift` and `new-signature` findings fail a run; `known-gap` and `info` are there for
+Only `error`, `state`, `drift` and `new-signature` findings fail a run; `known-gap` and `info` are there for
 context.
 
 ### Reading an artifact (`failures/<format>-<seed>.json`)
@@ -170,6 +208,7 @@ context.
   `>battle-...`, and requests are the `|request|{json}` lines.
 - `sent` holds every message each side sent, such as `/choose move tackle|12`, where `12` is the
   request id it answers.
+- `states` holds PS's real state at every request each side received, by request id.
 - `input_log` is PS's own input log, which is enough to replay the battle inside PS.
 
 Artifacts get big. It is easier to load one with a few lines of Python (or `jq`) and print only the
@@ -205,6 +244,7 @@ frames around the failure, or the request just before a rejected choice, than to
 | `stall`                      | a bot waited `--receive-timeout` seconds for a message. Nearly always a side effect of another error in the same battle |
 | `battle-timeout`             | the battle took longer than `--battle-timeout`                                               |
 | `stale-rqid`                 | the bot answered an older request than the latest one                                        |
+| `state-mismatch`             | (`state`) foul-play's state contradicts PS's. The key is what differs. Replay the artifact to see every mismatch and its frame |
 | `driver-error`               | `ps_driver.js` or PS itself failed. Check that PS is built and `--ps-dir` points at it       |
 | `unrecognized-message`       | (`drift`) a message type foul-play does not parse. Parse it, or add it to `allowlist.py` with a reason |
 | `unrecognized-kwarg`         | (`drift`) a `[kwarg]` missing from `KNOWN_KWARGS`                                            |

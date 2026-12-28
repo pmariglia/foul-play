@@ -26,6 +26,7 @@ import fp.run_battle
 from fuzz.detectors import FoulPlayLogCollector, ProtocolObserver
 from fuzz.harness import USERNAME, USERNAMES, configure_foulplay, prepare_format
 from fuzz.policy import POLICY_RNG
+from fuzz.state_check import STATE_CHECKER, StateChecker
 
 
 class ReplayFinished(Exception):
@@ -91,6 +92,15 @@ def parse_args(argv=None):
 
 async def replay(client, artifact, side):
     USERNAME.set(USERNAMES[side])
+    # JSON turned the rqids into strings
+    states = {int(k): v for k, v in artifact.get("states", {}).get(side, {}).items()}
+
+    def print_mismatch(mismatch, example):
+        print("state mismatch at frame {}: {}".format(client.index, example))
+
+    STATE_CHECKER.set(
+        StateChecker(side, states, client.observer, on_mismatch=print_mismatch)
+    )
     # the policy's choices feed foul-play's inference, so use the same RNG as the fuzz run
     POLICY_RNG.set(random.Random("{}-{}-policy".format(artifact["seed"], side)))
     try:

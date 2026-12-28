@@ -24,8 +24,9 @@ from fp.data.mods.apply_mods import apply_mods
 from fp.format_spec import FormatSpec
 from fp.modes import BATTLE_MODES, battle_mode
 
-from fuzz.detectors import ProtocolObserver
+from fuzz.detectors import BATTLE_FAILING_SEVERITIES, ProtocolObserver
 from fuzz.policy import POLICY_RNG, random_pick_move
+from fuzz.state_check import STATE_CHECKER, StateChecker
 
 DRIVER_JS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ps_driver.js")
 SIDES = ("p1", "p2")
@@ -55,6 +56,21 @@ def bot_battle_mode(battle_type):
     return _MODES_BY_USERNAME[USERNAME.get()][battle_type]
 
 
+_async_update_battle = fp.run_battle.async_update_battle
+
+
+async def checked_pick_move(battle):
+    STATE_CHECKER.get().check(battle)
+    return await random_pick_move(battle)
+
+
+async def checked_update_battle(battle, msg):
+    action_required = await _async_update_battle(battle, msg)
+    # also covers the requests where the bot only waits for the other side to choose
+    STATE_CHECKER.get().check(battle)
+    return action_required
+
+
 def configure_foulplay():
     FoulPlayConfig.__class__ = _FuzzConfig
     fp.run_battle.battle_mode = bot_battle_mode
@@ -70,7 +86,8 @@ def configure_foulplay():
         fp.modes.bss,
     ):
         if hasattr(module, "async_pick_move"):
-            module.async_pick_move = random_pick_move
+            module.async_pick_move = checked_pick_move
+    fp.run_battle.async_update_battle = checked_update_battle
 
 
 def prepare_format(pokemon_format: str):
@@ -102,6 +119,8 @@ class PSDriver:
         self.proc = None
         self.reader = None
         self.queues: dict[str, asyncio.Queue] = {}
+        # PS's true state at every request: side -> rqid -> state
+        self.states: dict[str, dict[int, dict]] = {}
         self.end: asyncio.Future | None = None
         self.input_log: asyncio.Future | None = None
         self.errors: list[dict] = []
@@ -130,6 +149,8 @@ class PSDriver:
             match out["type"]:
                 case "frame":
                     self.queues[out["side"]].put_nowait(out["data"])
+                case "state":
+                    self.states[out["side"]][out["rqid"]] = out["state"]
                 case "end":
                     if not self.end.done():
                         self.end.set_result(out)
@@ -148,6 +169,7 @@ class PSDriver:
 
     async def new_battle(self, pokemon_format: str, seed: str, roomid: str):
         self.queues = {side: asyncio.Queue() for side in SIDES}
+        self.states = {side: {} for side in SIDES}
         self.end = asyncio.get_running_loop().create_future()
         self.errors = []
         await self._send(
@@ -298,6 +320,7 @@ async def run_one_battle(
     async def play(side):
         USERNAME.set(USERNAMES[side])
         POLICY_RNG.set(random.Random("{}-{}-policy".format(seed, side)))
+        STATE_CHECKER.set(StateChecker(side, driver.states[side], observer))
         return await fp.run_battle.pokemon_battle(clients[side], pokemon_format, None)
 
     await driver.new_battle(pokemon_format, seed, roomid)
@@ -355,7 +378,7 @@ async def run_one_battle(
 
     added = [f for f in observer.findings if f.count > counts_before.get(f.id, 0)]
     result.errors = sorted(
-        "{}: {}".format(*f.id) for f in added if f.severity == "error"
+        "{}: {}".format(*f.id) for f in added if f.severity in BATTLE_FAILING_SEVERITIES
     )
     result.stop_findings = sorted(
         "{} {}: {}".format(f.severity, *f.id)
@@ -385,6 +408,7 @@ async def run_one_battle(
                     "input_log": input_log,
                     "frames": {side: c.frames for side, c in clients.items()},
                     "sent": {side: c.sent for side, c in clients.items()},
+                    "states": driver.states,
                 },
                 f,
                 indent=2,

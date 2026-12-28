@@ -14,7 +14,9 @@
  *        {"cmd": "choose", "side": "p1", "choice": "move 1"}
  *        {"cmd": "inputlog"}
  *
- *   out: {"type": "frame", "side": "p1", "data": ">battle-...\n|move|..."}
+ *   out: {"type": "state", "side": "p1", "rqid": 12, "state": {...}}  PS's true state, sent
+ *         just before the frame of the request it belongs to. See `snapshot`
+ *        {"type": "frame", "side": "p1", "data": ">battle-...\n|move|..."}
  *        {"type": "end", "winner": "...", "turns": 12, "inputLog": [...]}
  *        {"type": "inputlog", "inputLog": [...]}
  *        {"type": "driver_error", "message": "...", "stack": "..."}
@@ -36,6 +38,8 @@ const SIDES = ['p1', 'p2'];
 let battle = null;
 let roomid = '';
 let rqid = 0;
+// every time a pokemon was sent out disguised by Illusion, see `trackIllusions`
+let disguises = [];
 
 function emit(obj) {
 	process.stdout.write(JSON.stringify(obj) + '\n');
@@ -44,6 +48,123 @@ function emit(obj) {
 function frame(side, lines) {
 	if (!lines.length) return;
 	emit({ type: 'frame', side, data: `>${roomid}\n${lines.join('\n')}` });
+}
+
+const toID = sim.toID || sim.Dex.toID;
+
+/**
+ * Remembers every switch-in that was disguised by Illusion.
+ *
+ * Unless the disguise was broken (`|replace|`) nobody watching the battle can know that what
+ * happened to the pokemon on the field happened to zoroark and not to the pokemon it looked like.
+ */
+function trackIllusions() {
+	const switchIn = battle.actions.switchIn;
+	battle.actions.switchIn = function (pokemon, ...args) {
+		closeDisguise(pokemon.side);
+		const result = switchIn.call(this, pokemon, ...args);
+		if (pokemon.illusion) {
+			disguises.push({
+				pokemon, as: pokemon.illusion, side: pokemon.side, logStart: battle.log.length, open: true, broken: false,
+			});
+		}
+		return result;
+	};
+}
+
+function updateDisguise(disguise) {
+	const replaced = `|replace|${disguise.side.id}a`;
+	disguise.broken ||= battle.log.slice(disguise.logStart).some(line => line.startsWith(replaced));
+	disguise.logStart = battle.log.length;
+}
+
+function closeDisguise(side) {
+	for (const disguise of disguises) {
+		if (disguise.side !== side || !disguise.open) continue;
+		updateDisguise(disguise);
+		disguise.open = false;
+	}
+}
+
+function effectStates(effects) {
+	const out = {};
+	for (const [id, state] of Object.entries(effects)) {
+		out[id] = {};
+		for (const key of ['duration', 'layers', 'counter', 'bestStat', 'hp']) {
+			if (['number', 'string'].includes(typeof state[key])) out[id][key] = state[key];
+		}
+	}
+	return out;
+}
+
+function pokemonSnapshot(pokemon, secretlyInvolved) {
+	const species = pokemon.transformed ? pokemon.baseSpecies : pokemon.species;
+	const base = battle.dex.species.get(species.baseSpecies);
+	const speciesIds = [species.id];
+	if (species.isCosmeticForme) speciesIds.push(toID(species.baseSpecies));
+	return {
+		name: pokemon.name,
+		species: speciesIds,
+		// every forme this pokemon could have, which identifies it within its team (species clause)
+		formes: [base.name, ...(base.otherFormes || []), ...(base.cosmeticFormes || [])].map(toID),
+		level: pokemon.level,
+		hp: pokemon.hp,
+		maxhp: pokemon.maxhp,
+		status: pokemon.status,
+		toxicStage: pokemon.status === 'tox' ? pokemon.statusState.stage : 0,
+		item: pokemon.item,
+		ability: pokemon.ability,
+		types: pokemon.types.map(type => type.toLowerCase()),
+		teraType: battle.gen === 9 ? toID(pokemon.teraType) : '',
+		terastallized: toID(pokemon.terastallized),
+		transformed: pokemon.transformed,
+		stats: { ...(pokemon.transformed ? pokemon.storedStats : pokemon.baseStoredStats) },
+		moves: pokemon.moveSlots.map(slot => ({
+			id: slot.id === 'hiddenpower' ? `hiddenpower${toID(pokemon.hpType)}` : slot.id,
+			pp: slot.pp,
+		})),
+		active: pokemon.isActive,
+		disguised: !!pokemon.illusion,
+		// involved in a disguise that was never revealed: a client cannot know its state
+		unknowable: secretlyInvolved.has(pokemon),
+	};
+}
+
+/** Everything `fuzz/state_check.py` compares foul-play's state to */
+function snapshot() {
+	const secretlyInvolved = new Set();
+	for (const disguise of disguises) {
+		if (disguise.open) updateDisguise(disguise);
+		if (disguise.broken) continue;
+		secretlyInvolved.add(disguise.pokemon);
+		secretlyInvolved.add(disguise.as);
+	}
+
+	const sides = {};
+	for (const side of battle.sides) {
+		const active = side.active[0];
+		const volatiles = active ? effectStates(active.volatiles) : {};
+		// kept on the ability rather than as a volatile, but shown to the players like a volatile
+		if (active?.ability === 'slowstart' && active.abilityState.counter) volatiles.slowstart = {};
+		sides[side.id] = {
+			pokemon: side.pokemon.map(p => pokemonSnapshot(p, secretlyInvolved)),
+			boosts: active ? { ...active.boosts } : {},
+			volatiles,
+			// the position of the pokemon that the active pokemon looks like
+			looksLike: active?.illusion ? side.pokemon.indexOf(active.illusion) : 0,
+			sideConditions: effectStates(side.sideConditions),
+			slotConditions: effectStates(side.slotConditions[0]),
+		};
+	}
+	return {
+		gen: battle.gen,
+		turn: battle.turn,
+		requestState: battle.requestState,
+		weather: battle.field.weather,
+		terrain: battle.field.terrain,
+		pseudoWeather: effectStates(battle.field.pseudoWeather),
+		sides,
+	};
 }
 
 function send(type, data) {
@@ -62,6 +183,7 @@ function send(type, data) {
 			// server/room-battle.ts adds the rqid before forwarding the request
 			const request = JSON.parse(line.slice(9));
 			request.rqid = ++rqid;
+			emit({ type: 'state', side, rqid, state: snapshot() });
 			frame(side, [`|request|${JSON.stringify(request)}`]);
 		} else {
 			frame(side, [line]);
@@ -81,6 +203,7 @@ function send(type, data) {
 function start(cmd) {
 	roomid = cmd.roomid;
 	rqid = 0;
+	disguises = [];
 
 	// the server sends these before any sim output
 	const names = SIDES.map(s => cmd[s].name);
@@ -89,6 +212,7 @@ function start(cmd) {
 	}
 
 	battle = new sim.Battle({ formatid: cmd.format, seed: cmd.seed, send });
+	trackIllusions();
 	for (const side of SIDES) {
 		battle.setPlayer(side, { name: cmd[side].name, seed: cmd[side].seed });
 		battle.sendUpdates();
