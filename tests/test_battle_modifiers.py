@@ -12460,6 +12460,28 @@ class TestRemainingFuzzerFindings:
         if not used:
             assert side.last_used_move.pokemon_name is None
 
+    @pytest.mark.parametrize("hits_itself", [True, False])
+    def test_copied_dance_stopped_by_confusion(self, hits_itself):
+        self.process(
+            "|-activate|p2a: Venusaur|ability: Dancer",
+            "|-activate|p2a: Venusaur|confusion",
+            "|-damage|p2a: Venusaur|36/100|[from] confusion"
+            if hits_itself
+            else "|move|p2a: Venusaur|Swords Dance|p2a: Venusaur|[from] ability: Dancer",
+            "|move|p2a: Venusaur|Quiver Dance|p2a: Venusaur",
+        )
+        # the second move is the one that was chosen
+        pkmn = self.battle.opponent.active
+        assert [m.name for m in pkmn.moves] == ["quiverdance"]
+        assert pkmn.moves[0].max_pp - pkmn.moves[0].current_pp == 1
+
+    @pytest.mark.parametrize("source, ends", [("confusion", True), ("psn", False)])
+    def test_glaive_rush_drawback_ends_when_hitting_itself(self, source, ends):
+        pkmn = self.battle.opponent.active
+        pkmn.volatile_statuses = [constants.GLAIVE_RUSH]
+        self.process("|-damage|p2a: Venusaur|36/100|[from] " + source)
+        assert (constants.GLAIVE_RUSH not in pkmn.volatile_statuses) == ends
+
     def test_failing_after_a_copied_dance_does_not_rule_out_a_choice_item(self):
         self.battle.opponent.active.item = constants.UNKNOWN_ITEM
         self.process(

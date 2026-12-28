@@ -942,7 +942,13 @@ def _heal_or_damage(battle, msg: Heal | Damage):
         pkmn.item = item
 
     if kwargs.is_from(constants.CONFUSION):
+        # a dance copied by dancer can be stopped too, the next move is the pokemon's own
+        side.dancer_activated = False
         remove_destiny_bond(pkmn)
+        # glaive rush's drawback ends before the pokemon hits itself
+        if constants.GLAIVE_RUSH in pkmn.volatile_statuses:
+            logger.info("Removing glaiverush from {}".format(pkmn.name))
+            remove_volatile(pkmn, constants.GLAIVE_RUSH)
         tried_to_move_with_truant(battle, pkmn)
 
     # gen 1 if you are trapping the opponent and hit yourself in confusion, the opponent is released
