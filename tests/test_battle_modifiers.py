@@ -10912,6 +10912,129 @@ class TestBoosterEnergy:
         )
 
 
+class TestGuessesAboutTheOpponent:
+    @pytest.fixture(autouse=True)
+    def _setup(self):
+        self.battle = Battle(None)
+        self.battle.generation = "gen9"
+        self.battle.mode = StandardBattleMode()
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.battle.user.active = Pokemon("pikachu", 100)
+        self.battle.user.last_selected_move = LastUsedMove("pikachu", "tackle", 0)
+        self.battle.opponent.active = Pokemon("caterpie", 100)
+        self.battle.opponent.reserve = [Pokemon("pelipper", 100)]
+
+    def process(self, *messages):
+        self.battle.msg_list = list(messages)
+        process_battle_updates(self.battle)
+
+    @pytest.mark.parametrize(
+        "messages, ruled_out",
+        [
+            ([], {"drizzle", "drought"}),
+            (
+                ["|-weather|RainDance|[from] ability: Drizzle|[of] p1a: Pikachu"],
+                {"drought"},
+            ),
+            # it would have replaced its own weather
+            (
+                ["|-weather|SunnyDay|[from] ability: Drought|[of] p1a: Pikachu"],
+                {"drizzle"},
+            ),
+            (
+                [
+                    "|-weather|DesolateLand|[from] ability: Desolate Land|[of] p1a: Pikachu"
+                ],
+                set(),
+            ),
+            # its own ability says nothing about the bot's
+            (["|-weather|RainDance|[upkeep]"], {"drizzle", "drought"}),
+            # it was seen without the weather
+            (
+                [
+                    "|move|p2a: Pelipper|Roost|p2a: Pelipper",
+                    "|-weather|RainDance|[from] ability: Drizzle|[of] p1a: Pikachu",
+                ],
+                {"drizzle", "drought"},
+            ),
+        ],
+    )
+    def test_weather_started_after_both_sides_switched_in(self, messages, ruled_out):
+        self.process("|switch|p2a: Pelipper|Pelipper, L100, F|100/100", *messages)
+        abilities = self.battle.opponent.active.impossible_abilities
+        assert ruled_out == abilities & {"drizzle", "drought"}
+
+    @pytest.mark.parametrize(
+        "terrain, messages, ruled_out",
+        [
+            (None, ["|upkeep"], True),
+            (constants.Terrain.GRASSY, ["|upkeep"], True),
+            (constants.Terrain.MISTY, ["|upkeep"], False),
+            # the terrain ends before the orbs activate
+            (constants.Terrain.MISTY, ["|-fieldend|Misty Terrain", "|upkeep"], True),
+        ],
+    )
+    def test_status_orbs_in_misty_terrain(self, terrain, messages, ruled_out):
+        self.battle.field = terrain
+        self.process(*messages)
+        items = self.battle.opponent.active.impossible_items
+        assert ruled_out == ("flameorb" in items) == ("toxicorb" in items)
+
+    @pytest.mark.parametrize(
+        "generation, speed, boost, status, item, expected",
+        [
+            # 59.75 is rounded to the nearest
+            ("gen3", 239, 0, constants.Status.PARALYZED, None, 60),
+            ("gen4", 239, 0, constants.Status.PARALYZED, None, 60),
+            # 59.5 is rounded down
+            ("gen4", 238, 0, constants.Status.PARALYZED, None, 59),
+            # paralysis is always rounded down after the other modifiers
+            ("gen5", 239, 0, constants.Status.PARALYZED, None, 59),
+            ("gen9", 239, 0, constants.Status.PARALYZED, None, 119),
+            # boosts are always rounded down
+            ("gen4", 91, -1, None, None, 60),
+            ("gen9", 101, 1, None, None, 151),
+            # 151.5 -> 151 -> 226.5 -> 226
+            ("gen9", 101, 1, None, "choicescarf", 226),
+        ],
+    )
+    def test_effective_speed_is_rounded_like_ps(
+        self, generation, speed, boost, status, item, expected
+    ):
+        self.battle.generation = generation
+        pkmn = self.battle.user.active
+        pkmn.stats[constants.SPEED] = speed
+        pkmn.boosts[constants.SPEED] = boost
+        pkmn.status = status
+        pkmn.item = item
+        assert expected == self.battle.get_effective_speed(self.battle.user)
+
+    def _speed_range(self, bot, opponent, bot_first):
+        self.battle.generation = "gen4"
+        for pkmn, (speed, speed_boost, pkmn_status) in (
+            (self.battle.user.active, bot),
+            (self.battle.opponent.active, opponent),
+        ):
+            pkmn.stats[constants.SPEED] = speed
+            pkmn.boosts[constants.SPEED] = speed_boost
+            pkmn.status = pkmn_status
+        moves = [
+            "|move|p1a: Pikachu|Tackle|p2a: Caterpie",
+            "|move|p2a: Caterpie|Tackle|p1a: Pikachu",
+        ]
+        self.process(*(moves if bot_first else reversed(moves)))
+        return self.battle.opponent.active.speed_range
+
+    def test_speed_tie_caused_by_rounding(self):
+        # both have an effective speed of 60, so either can go first
+        slowed, paralyzed = (91, -1, None), (239, 0, constants.Status.PARALYZED)
+        assert 239 == self._speed_range(slowed, paralyzed, bot_first=False).min
+
+        self.battle.opponent.active = Pokemon("caterpie", 100)
+        assert 91 == self._speed_range(paralyzed, slowed, bot_first=True).max
+
+
 class TestTrapped:
     MEAN_LOOK = [
         "|move|p1a: Umbreon|Mean Look|p2a: Garchomp",

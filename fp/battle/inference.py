@@ -364,17 +364,25 @@ def check_speed_ranges(battle, messages: list[Message]):
     bot_speed = battle.get_effective_speed(battle.user)
 
     opponent = battle.opponent.active
-    opponent_multiplier = boost_multiplier_lookup[opponent.boosts[constants.SPEED]]
+    boost_multiplier = boost_multiplier_lookup[opponent.boosts[constants.SPEED]]
+    modifier = 1
     if any(
         v in opponent.volatile_statuses for v in ("protosynthesisspe", "quarkdrivespe")
     ):
-        opponent_multiplier *= 1.5
+        modifier *= 1.5
     if constants.SLOW_START in opponent.volatile_statuses:
-        opponent_multiplier /= 2
+        modifier /= 2
     if battle.opponent.side_conditions[constants.TAILWIND]:
-        opponent_multiplier *= 2
-    if opponent.status == constants.Status.PARALYZED:
+        modifier *= 2
+    paralyzed = opponent.status == constants.Status.PARALYZED
+    opponent_multiplier = boost_multiplier * modifier
+    if paralyzed:
         opponent_multiplier /= battle.gen.paralysis_speed_divisor
+
+    def effective_speed(speed):
+        return battle.apply_speed_modifiers(
+            speed * boost_multiplier, modifier, paralyzed
+        )
 
     # we want to swap which attribute gets updated in trickroom because the slower pokemon goes first
     if battle.trick_room:
@@ -384,6 +392,8 @@ def check_speed_ranges(battle, messages: list[Message]):
         # effective speeds are rounded down, so this is the highest speed whose effective speed
         # is not above the bot's
         speed_threshold = ceil((bot_speed + 1) / opponent_multiplier - 1e-6) - 1
+        while effective_speed(speed_threshold + 1) <= bot_speed:
+            speed_threshold += 1
         opponent_max_speed = min(
             battle.opponent.active.speed_range.max, speed_threshold
         )
@@ -398,6 +408,9 @@ def check_speed_ranges(battle, messages: list[Message]):
 
     else:
         speed_threshold = int(bot_speed / opponent_multiplier + 1e-6)
+        # a lower speed can be rounded up to the same effective speed
+        while speed_threshold > 0 and effective_speed(speed_threshold - 1) >= bot_speed:
+            speed_threshold -= 1
         opponent_min_speed = max(
             battle.opponent.active.speed_range.min, speed_threshold
         )

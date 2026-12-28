@@ -4,6 +4,7 @@ from collections import namedtuple
 
 from fp import constants
 import logging
+from math import ceil
 
 from fp.data import all_move_json
 from fp.data import pokedex
@@ -162,33 +163,34 @@ class Battle:
 
     def get_effective_speed(self, battler):
         boosted_speed = battler.active.calculate_boosted_stats()[constants.SPEED]
+        modifier = 1
 
         if (
             self.effective_weather in constants.SUNNY_WEATHERS
             and battler.active.ability == "chlorophyll"
         ):
-            boosted_speed *= 2
+            modifier *= 2
         elif (
             self.effective_weather in constants.RAINY_WEATHERS
             and battler.active.ability == "swiftswim"
         ):
-            boosted_speed *= 2
+            modifier *= 2
         elif (
             self.effective_weather == constants.Weather.SAND
             and battler.active.ability == "sandrush"
         ):
-            boosted_speed *= 2
+            modifier *= 2
         elif (
             self.effective_weather in constants.HAIL_OR_SNOW
             and battler.active.ability == "slushrush"
         ):
-            boosted_speed *= 2
+            modifier *= 2
 
         if (
             self.field == constants.Terrain.ELECTRIC
             and battler.active.ability == "surgesurfer"
         ):
-            boosted_speed *= 2
+            modifier *= 2
 
         # the volatile is needed because switching out ends the boost
         if (
@@ -196,34 +198,42 @@ class Battle:
             and "unburden" in battler.active.volatile_statuses
             and not battler.active.item
         ):
-            boosted_speed *= 2
+            modifier *= 2
         elif (
             battler.active.ability == "quickfeet" and battler.active.status is not None
         ):
-            boosted_speed *= 1.5
+            modifier *= 1.5
 
         if battler.side_conditions[constants.TAILWIND]:
-            boosted_speed *= 2
+            modifier *= 2
 
         if "choicescarf" == battler.active.item:
-            boosted_speed *= 1.5
-
-        if (
-            constants.Status.PARALYZED == battler.active.status
-            and battler.active.ability != "quickfeet"
-        ):
-            boosted_speed /= self.gen.paralysis_speed_divisor
+            modifier *= 1.5
 
         if any(
             vs in battler.active.volatile_statuses
             for vs in ["quarkdrivespe", "protosynthesisspe"]
         ):
-            boosted_speed *= 1.5
+            modifier *= 1.5
 
         if constants.SLOW_START in battler.active.volatile_statuses:
-            boosted_speed *= 0.5
+            modifier *= 0.5
 
-        return int(boosted_speed)
+        return self.apply_speed_modifiers(
+            boosted_speed,
+            modifier,
+            paralyzed=constants.Status.PARALYZED == battler.active.status
+            and battler.active.ability != "quickfeet",
+        )
+
+    def apply_speed_modifiers(self, boosted_speed, modifier, paralyzed: bool) -> int:
+        """Rounds like PS: down after the boosts, to the nearest (a half down) after the modifiers"""
+        if paralyzed and self.gen.paralysis_is_a_speed_modifier:
+            modifier /= self.gen.paralysis_speed_divisor
+        speed = ceil(int(boosted_speed + 1e-6) * modifier - 0.5)
+        if paralyzed and not self.gen.paralysis_is_a_speed_modifier:
+            speed //= self.gen.paralysis_speed_divisor
+        return speed
 
 
 def _ability_from_request(request_pkmn: RequestPokemon) -> str | None:

@@ -102,6 +102,13 @@ ABILITIES_REVEALED_ON_SWITCH_IN = [
     "snowwarning",
 ]
 
+WEATHER_ABILITIES_REVEALED_ON_SWITCH_IN = {
+    "sandstream",
+    "drought",
+    "drizzle",
+    "snowwarning",
+}
+
 SIDE_CONDITION_DEFAULT_DURATION = {
     constants.REFLECT: 5,
     constants.LIGHT_SCREEN: 5,
@@ -1584,6 +1591,22 @@ def weather(battle, msg: Weather):
     elif side is not None and side_name is not None:
         battle.weather_source = f"{side_name}:{side.active.name}"
 
+        other_pkmn = battle.other_side(side).active
+        if (
+            kwargs.from_ is not None
+            and kwargs.from_.kind == EffectKind.ABILITY
+            and other_pkmn is not None
+            and not other_pkmn.acted_since_switch_in
+        ):
+            # both sides switched in, and `switch_or_drag` ruled these out before this weather
+            # started. An ability that starts the same weather is not announced
+            if weather_name in constants.PRIMAL_WEATHERS:
+                other_pkmn.impossible_abilities -= (
+                    WEATHER_ABILITIES_REVEALED_ON_SWITCH_IN
+                )
+            else:
+                other_pkmn.impossible_abilities.discard(kwargs.from_.id)
+
     if "upkeep" in kwargs and battle.weather_turns_remaining > 0:
         battle.weather_turns_remaining -= 1
     elif "upkeep" in kwargs:
@@ -2532,7 +2555,8 @@ def upkeep(battle, _: Upkeep):
         )
 
     opp_pkmn = battle.opponent.active
-    if opp_pkmn.status is None:
+    # misty terrain prevents the status
+    if opp_pkmn.status is None and battle.field != constants.Terrain.MISTY:
         opp_pkmn.impossible_items.add("flameorb")
         opp_pkmn.impossible_items.add("toxicorb")
 

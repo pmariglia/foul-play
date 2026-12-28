@@ -39,6 +39,9 @@ class GenerationMechanics:
 
     # paralysis quarters speed in gen1-6, halves it in gen7+
     paralysis_speed_divisor: int = 2
+    # gen3/gen4 paralysis is rounded together with the other speed modifiers, instead of
+    # being rounded down after them
+    paralysis_is_a_speed_modifier: bool = False
 
     # gen3/gen4 increment taunt duration at end-of-turn rather than when the move is used
     taunt_duration_increments_end_of_turn: bool = False
@@ -144,6 +147,7 @@ GEN4 = replace(
     baton_pass_keeps_opponent_trapped=True,
     berries_wait_for_forced_switches=True,
     substitute_hides_intimidate=True,
+    paralysis_is_a_speed_modifier=True,
     locked_move_ends_at_end_of_turn=True,
 )
 GEN3 = replace(
@@ -157,6 +161,7 @@ GEN2 = replace(
     max_pp=_gen_1_2_max_pp,
     toxic_count_increments_end_of_turn=False,
     locked_move_is_marked=False,
+    paralysis_is_a_speed_modifier=False,
     locked_move_must_hit=False,
     locked_move_ends_at_end_of_turn=False,
     taunt_duration_increments_end_of_turn=False,
