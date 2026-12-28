@@ -226,6 +226,8 @@ MOVES_SKIPPING_ZOROARK_IMMUNE_CHECK = {
 # a pokemon seen as the key may actually be any of these formes
 PS_HIDDEN_FORMES = {
     "greninja": ["greninjabond"],
+    # what greninjabond turns into
+    "greninjaash": ["greninjabond"],
     "rockruff": ["rockruffdusk"],
 }
 

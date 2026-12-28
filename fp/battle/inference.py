@@ -20,6 +20,7 @@ from fp.battle.state import boost_multiplier_lookup
 from fp.battle.protocol_types import EffectKind
 from fp.battle.protocol_messages import (
     Activate,
+    Boost,
     Cant,
     Crit,
     Damage,
@@ -35,6 +36,7 @@ from fp.battle.protocol_messages import (
     Status,
     SuperEffective,
     Switch,
+    Unboost,
     Unknown,
     Upkeep,
 )
@@ -81,6 +83,17 @@ def _is_revival_blessing_heal(msg: Message) -> bool:
     )
 
 
+def _speed_boost_before_first_move(messages: list[Message]) -> bool:
+    # |-terastallize|p1a: Ogerpon|Grass
+    # |-boost|p1a: Ogerpon|spe|1
+    for msg in messages:
+        if isinstance(msg, Move):
+            return False
+        if isinstance(msg, (Boost, Unboost)) and msg.stat == "spe":
+            return True
+    return False
+
+
 def _turn_order_is_unreliable(battle, messages: list[Message]) -> bool:
     """
     Whether the order of the moves in these messages may not come from speed and priority alone,
@@ -91,6 +104,8 @@ def _turn_order_is_unreliable(battle, messages: list[Message]) -> bool:
         or gastro_acid_is_active(battle)
         or ditto_is_active(battle)
         or bots_weather_speed_is_uncertain(battle)
+        # the boosts from before the turn are used, which are not the ones that decided the order
+        or _speed_boost_before_first_move(messages)
     ):
         return True
 

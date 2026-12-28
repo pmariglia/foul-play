@@ -110,6 +110,16 @@ WEATHER_ABILITIES_REVEALED_ON_SWITCH_IN = {
     "snowwarning",
 }
 
+# moves that are marked with `[from]` even though the pokemon chose them. `[from] Pursuit` is a pursuit
+# that hits a pokemon as it switches out
+CHOSEN_MOVE_SOURCES = {constants.LOCKED_MOVE, "pursuit"}
+
+ABILITIES_THAT_PREVENT_EATING_BERRIES = (
+    "unnerve",
+    "asoneglastrier",
+    "asonespectrier",
+)
+
 PP_RESTORED_BY_BERRY = {"leppaberry": 10, "mysteryberry": 5}
 
 SIDE_CONDITION_DEFAULT_DURATION = {
@@ -126,8 +136,13 @@ def remove_volatile(pkmn, volatile):
     pkmn.volatile_statuses = [vs for vs in pkmn.volatile_statuses if vs != volatile]
 
 
-def rule_out_lum_berry(pkmn):
+def rule_out_lum_berry(pkmn, other_pkmn):
     """To be called when the pokemon would have eaten its lum berry by now"""
+    if other_pkmn is not None and any(
+        could_have_ability(other_pkmn, a) for a in ABILITIES_THAT_PREVENT_EATING_BERRIES
+    ):
+        return
+
     logger.info(
         "{} is statused or confused, no longer guessing lumberry".format(pkmn.name)
     )
@@ -638,6 +653,11 @@ def heal(battle, msg: Heal):
 def damage(battle, msg: Damage):
     _heal_or_damage(battle, msg)
 
+    # damage without a `[from]` is from a move
+    if msg.kwargs.from_ is None:
+        side = battle.side(msg.pokemon.side)
+        battle.other_side(side).last_used_move_is_over = True
+
 
 def _heal_or_damage(battle, msg: Heal | Damage):
     condition = msg.condition
@@ -853,6 +873,11 @@ def move(battle, msg: Move):
     pkmn = side.active
     opposing_pkmn = battle.other_side(side).active
 
+    side.last_used_move_is_over = side.dancer_activated or (
+        msg.kwargs.from_ is not None and msg.kwargs.from_.id not in CHOSEN_MOVE_SOURCES
+    )
+    battle.other_side(side).last_used_move_is_over = True
+
     # `used_move` and `move_name` will be the same EXCEPT when an opponent's
     # damaging z-move is used whose base-move cannot be known.
     # e.g. Inferno Overdrive: `|move|p2a: Charizard|Inferno Overdrive|p1a: Venusaur|[zeffect]`
@@ -968,11 +993,7 @@ def move(battle, msg: Move):
             )
         return
 
-    # `[from] Pursuit` is a pursuit that hits a pokemon as it switches out: the pokemon chose it
-    elif kwargs.from_ is not None and kwargs.from_.id not in (
-        constants.LOCKED_MOVE,
-        "pursuit",
-    ):
+    elif kwargs.from_ is not None and kwargs.from_.id not in CHOSEN_MOVE_SOURCES:
         if kwargs.from_.kind == EffectKind.ABILITY:
             ability = kwargs.from_.id
             logger.info("Setting {}'s ability to: {}".format(pkmn.name, ability))
@@ -1212,7 +1233,7 @@ def status(battle, msg: Status):
     side.toxic_orb_activated_this_turn = kwargs.is_from("toxicorb", EffectKind.ITEM)
 
     if status_name is not None and not battle.gen.berries_wait_for_forced_switches:
-        rule_out_lum_berry(pkmn)
+        rule_out_lum_berry(pkmn, other_side.active)
 
     # |-status|p1a: Caterpie|brn|[from] ability: Flame Body|[of] p2a: Caterpie
     if (
@@ -1278,6 +1299,15 @@ def activate(battle, msg: Activate):
     ):
         logger.info("{} is trapped".format(pkmn.name))
         pkmn.volatile_statuses.append(constants.TRAPPED)
+
+    # |-activate|p1a: Sylveon|move: Phantom Force|[broken]
+    # |-activate|p1a: Sylveon|move: Feint
+    if battle.gen.breaking_protect_resets_count and (
+        "broken" in kwargs or effect.id == "feint"
+    ):
+        logger.info("{}'s protect was broken, resetting protect".format(pkmn.name))
+        side.side_conditions[constants.PROTECT] = 0
+        side.used_protect_this_turn = False
 
     # |-activate|p2a: Gengar|move: Poltergeist|Leftovers
     if effect.kind == EffectKind.MOVE and effect.id == "poltergeist":
@@ -1446,7 +1476,7 @@ def start_volatile_status(battle, msg: Start):
 
     if volatile_status == constants.CONFUSION:
         if not battle.gen.berries_wait_for_forced_switches:
-            rule_out_lum_berry(pkmn)
+            rule_out_lum_berry(pkmn, battle.other_side(side).active)
         if "fatigue" in kwargs:
             logger.info(
                 "{} got confused from fatigue, removing lockedmove from volatile statuses".format(
@@ -1951,6 +1981,7 @@ def immune(battle, msg: Immune):
     if (
         side is battle.opponent
         and not side.active.name.startswith("zoroark")
+        and not battle.user.last_used_move_is_over
         and battle.user.last_used_move.move in all_move_json
         and battle.user.last_used_move.move
         not in constants.MOVES_SKIPPING_ZOROARK_IMMUNE_CHECK
@@ -2648,7 +2679,7 @@ def turn(battle, msg: Turn):
                 side.active.status is not None
                 or constants.CONFUSION in side.active.volatile_statuses
             ):
-                rule_out_lum_berry(side.active)
+                rule_out_lum_berry(side.active, battle.other_side(side).active)
 
     logger.info("")
     logger.info("Turn: {}".format(battle.turn))

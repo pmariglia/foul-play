@@ -50,6 +50,9 @@ class GenerationMechanics:
     # in gen1/gen2 the damage is dealt after the pokemon moves instead
     toxic_count_increments_end_of_turn: bool = True
 
+    # a pokemon whose protect was broken, e.g. by feint, can use protect again without a chance to fail
+    breaking_protect_resets_count: bool = True
+
     # gen2 does not mark the later turns of e.g. outrage with `[from] lockedmove`
     locked_move_is_marked: bool = True
     # whether a pokemon stops being locked into e.g. outrage when it misses or is blocked
@@ -132,6 +135,7 @@ GEN7 = replace(
 GEN6 = replace(GEN7, paralysis_speed_divisor=4, request_has_current_ability=False)
 GEN5 = replace(
     GEN6,
+    breaking_protect_resets_count=False,
     megas_exist=False,
     ability_weather_is_permanent=True,
     rest_turns_reset_on_switch=True,

@@ -11276,6 +11276,152 @@ class TestRuledOutSets:
         assert deepcopy(self.battle).ruled_out_sets is self.battle.ruled_out_sets
 
 
+class TestFalseConclusions:
+    @pytest.fixture(autouse=True)
+    def _setup(self):
+        self.battle = Battle(None)
+        self.battle.generation = "gen9"
+        self.battle.mode = StandardBattleMode()
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.battle.user.active = Pokemon("espeon", 100)
+        self.battle.user.last_selected_move = LastUsedMove("espeon", "psyshock", 0)
+        self.battle.opponent.active = Pokemon("heatran", 100)
+
+    def process(self, *messages):
+        self.battle.msg_list = list(messages)
+        process_battle_updates(self.battle)
+
+    def use_random_battle(self, generation):
+        self.battle.generation = generation
+        self.battle.mode = RandomBattleMode()
+        self.battle.mode.datasets.initialize(
+            FormatSpec.from_format_string(generation + "randombattle")
+        )
+
+    def test_greninja_ash_is_not_a_zoroark(self):
+        self.use_random_battle("gen7")
+        self.battle.opponent.active = Pokemon("greninja", 79)
+        dark_pulse = "|move|p2a: Greninja|Dark Pulse|p1a: Espeon"
+        self.process(
+            dark_pulse,
+            "|-activate|p2a: Greninja|ability: Battle Bond",
+            "|detailschange|p2a: Greninja|Greninja-Ash, L79, M",
+        )
+        self.process(dark_pulse)
+        assert "greninjaash" == self.battle.opponent.active.name
+        remaining = self.battle.mode.get_all_remaining_sets(self.battle.opponent.active)
+        assert {"battlebond"} == {s.pkmn_set.ability for s in remaining}
+
+    @pytest.mark.parametrize(
+        "messages, name",
+        [
+            (
+                [
+                    "|move|p1a: Espeon|Psyshock|p2a: Heatran",
+                    "|-damage|p2a: Heatran|80/100",
+                    "|move|p2a: Heatran|Toxic|p1a: Espeon",
+                    "|move|p1a: Espeon|Toxic|p2a: Heatran|[from] ability: Magic Bounce",
+                    "|-immune|p2a: Heatran",
+                ],
+                "heatran",
+            ),
+            # the poison is from synchronize, the move did damage already
+            (
+                [
+                    "|move|p1a: Espeon|Psyshock|p2a: Heatran",
+                    "|-damage|p2a: Heatran|80/100",
+                    "|-activate|p1a: Espeon|ability: Synchronize",
+                    "|-immune|p2a: Heatran",
+                ],
+                "heatran",
+            ),
+            # the same, but because of a move from the opponent
+            (
+                [
+                    "|move|p1a: Espeon|Psyshock|p2a: Heatran|[miss]",
+                    "|-miss|p1a: Espeon|p2a: Heatran",
+                    "|move|p2a: Heatran|Toxic|p1a: Espeon",
+                    "|-status|p1a: Espeon|tox",
+                    "|-activate|p1a: Espeon|ability: Synchronize",
+                    "|-immune|p2a: Heatran",
+                ],
+                "heatran",
+            ),
+            # it is still noticed when the move that was chosen does nothing
+            (
+                [
+                    "|move|p1a: Espeon|Psyshock|p2a: Heatran",
+                    "|-immune|p2a: Heatran",
+                ],
+                "zoroark",
+            ),
+        ],
+    )
+    def test_immunity_to_a_reflected_move(self, messages, name):
+        self.use_random_battle("gen5")
+        self.battle.user.active.add_move("psyshock")
+        self.process(*messages)
+        assert name == self.battle.opponent.active.name
+
+    @pytest.mark.parametrize(
+        "ability, ruled_out",
+        [
+            ("static", True),
+            ("unnerve", False),
+            ("asoneglastrier", False),
+            ("asonespectrier", False),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "message",
+        ["|-status|p2a: Heatran|par", "|-start|p2a: Heatran|confusion"],
+    )
+    def test_lum_berry_and_unnerve(self, message, ability, ruled_out):
+        self.battle.user.active.ability = ability
+        self.process(message)
+        items = self.battle.opponent.active.impossible_items
+        assert ruled_out == ("lumberry" in items)
+
+    @pytest.mark.parametrize(
+        "generation, message, during_turn, after_turn",
+        [
+            ("gen9", "|-activate|p2a: Heatran|move: Phantom Force|[broken]", 0, 0),
+            ("gen6", "|-activate|p2a: Heatran|move: Feint", 0, 0),
+            ("gen5", "|-activate|p2a: Heatran|move: Feint", 1, 1),
+            ("gen9", "|-activate|p2a: Heatran|move: Protect", 1, 1),
+        ],
+    )
+    def test_broken_protect(self, generation, message, during_turn, after_turn):
+        self.battle.generation = generation
+        side_conditions = self.battle.opponent.side_conditions
+        self.process(
+            "|move|p2a: Heatran|Protect|p2a: Heatran",
+            "|-singleturn|p2a: Heatran|Protect",
+            message,
+        )
+        assert during_turn == side_conditions[constants.PROTECT]
+        self.process("|upkeep")
+        assert after_turn == side_conditions[constants.PROTECT]
+
+    @pytest.mark.parametrize(
+        "boost, learns",
+        [
+            ("|-boost|p2a: Heatran|spe|1", False),
+            ("|-boost|p1a: Espeon|spe|1", False),
+            ("|-boost|p2a: Heatran|spd|1", True),
+        ],
+    )
+    def test_speed_boost_from_terastallizing(self, boost, learns):
+        self.process(
+            "|-terastallize|p2a: Heatran|Grass",
+            boost,
+            "|move|p2a: Heatran|Tackle|p1a: Espeon",
+            "|move|p1a: Espeon|Psyshock|p2a: Heatran",
+        )
+        assert learns == (self.battle.opponent.active.speed_range.min > 0)
+
+
 class TestTrapped:
     MEAN_LOOK = [
         "|move|p1a: Umbreon|Mean Look|p2a: Garchomp",
