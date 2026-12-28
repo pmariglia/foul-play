@@ -753,6 +753,9 @@ def switch_or_drag(battle, msg: Switch):
     for item in ITEMS_REVEALED_ON_SWITCH_IN:
         if item_may_be_suppressed(battle, pkmn):
             break
+        # it is not announced during gravity
+        if item == "airballoon" and battle.gravity:
+            continue
         if item == "boosterenergy" and (
             _booster_energy_is_not_needed(battle, pkmn)
             or not any(
@@ -863,9 +866,15 @@ def _heal_or_damage(battle, msg: Heal | Damage):
     ):
         side.side_conditions[constants.TOXIC_COUNT] += 1
 
+    # a berry is gone before it does something, and it may not have been this pokemon's berry
+    # |-enditem|p1a: Pelipper|Sitrus Berry|[from] stealeat|[move] Bug Bite|[of] p2a: Illumise
+    # |-heal|p2a: Illumise|100/100|[from] item: Sitrus Berry
+    from_eaten_berry = kwargs.from_ is not None and kwargs.from_.id.endswith("berry")
+
     if (
         kwargs.from_ is not None
         and kwargs.from_.kind == EffectKind.ITEM
+        and not from_eaten_berry
         and kwargs.of is not None
         and kwargs.of.side == other_side.name
     ):
@@ -873,12 +882,8 @@ def _heal_or_damage(battle, msg: Heal | Damage):
         # |-heal|p2a: Heatran|90/100|[from] item: Shell Bell|[of] p1a: Slowbro
         holder = pkmn if isinstance(msg, Heal) else other_side.active
         item = kwargs.from_.id
-        # jaboca and rowap berry are eaten before they deal their damage
-        if holder.item is None and item.endswith("berry"):
-            logger.info("{} already used up its {}".format(holder.name, item))
-        else:
-            logger.info("Setting {}'s item to: {}".format(holder.name, item))
-            holder.item = item
+        logger.info("Setting {}'s item to: {}".format(holder.name, item))
+        holder.item = item
 
     if kwargs.is_from("healingwish"):
         logger.info(
@@ -928,6 +933,7 @@ def _heal_or_damage(battle, msg: Heal | Damage):
     if (
         kwargs.from_ is not None
         and kwargs.from_.kind == EffectKind.ITEM
+        and not from_eaten_berry
         and kwargs.of is None
         and pkmn.item is not None
     ):
@@ -1329,14 +1335,12 @@ def move(battle, msg: Move):
         constants.LOCKED_MOVE
     ) or _continues_locked_move(battle, side, pkmn, move_name)
 
-    # remove volatile status if they have it
-    # this is for preparation moves like Phantom Force
-    # moves that give the user a volatile of the same name (e.g. substitute) are skipped:
-    # using one of those again fails without removing the volatile
-    if (
-        move_name in pkmn.volatile_statuses
-        and all_move_json.get(move_name, {}).get(constants.VOLATILE_STATUS) != move_name
-    ):
+    # the second turn of a preparation move like Phantom Force ends its volatile status
+    # other moves do not end the volatile they share a name with, e.g. substitute, uproar, or using
+    # confusion while confused
+    if move_name in pkmn.volatile_statuses and all_move_json.get(move_name, {}).get(
+        "flags", {}
+    ).get("charge"):
         logger.info("Removing volatile status {} from {}".format(move_name, pkmn.name))
         remove_volatile(pkmn, move_name)
 

@@ -2497,6 +2497,23 @@ class TestMove:
 
         assert [] == self.battle.opponent.active.volatile_statuses
 
+    @pytest.mark.parametrize(
+        "name, volatile",
+        [
+            ("Uproar", "uproar"),
+            ("Confusion", constants.CONFUSION),
+            ("Syrup Bomb", "syrupbomb"),
+        ],
+    )
+    def test_keeps_volatile_with_the_name_of_the_move(self, name, volatile):
+        # |move|p2a: Basculegion|Uproar|p1a: Alomomola|[from] lockedmove
+        self.battle.opponent.active.volatile_statuses = [volatile]
+        split_msg = ["", "move", "p2a: Caterpie", name, "p1a: Pikachu"]
+
+        move(self.battle, parse_as(protocol_messages.Move, split_msg))
+
+        assert [volatile] == self.battle.opponent.active.volatile_statuses
+
     def test_using_substitute_again_does_not_remove_existing_substitute(self):
         # |move|p1a: Girafarig|Substitute|p1a: Girafarig
         # |-fail|p1a: Girafarig|move: Substitute
@@ -12350,6 +12367,29 @@ class TestRemainingFuzzerFindings:
 
     def test_trump_card_pp_is_not_boosted(self):
         assert Move("trumpcard").max_pp == 5
+
+    @pytest.mark.parametrize("gravity", [True, False])
+    def test_air_balloon_is_not_announced_during_gravity(self, gravity):
+        if gravity:
+            self.process("|-fieldstart|move: Gravity|p2a: Venusaur")
+        self.process("|switch|p2a: Cobalion|Cobalion|100/100")
+        impossible_items = self.battle.opponent.active.impossible_items
+        assert ("airballoon" in impossible_items) != gravity
+
+    @pytest.mark.parametrize("move_name", ["Bug Bite", "Pluck"])
+    @pytest.mark.parametrize("item", ["choicespecs", constants.UNKNOWN_ITEM, None])
+    def test_eating_the_berry_of_the_other_pokemon(self, move_name, item):
+        self.battle.user.active.item = "sitrusberry"
+        self.battle.opponent.active.item = item
+        self.process(
+            "|move|p2a: Venusaur|{}|p1a: Dusclops".format(move_name),
+            "|-enditem|p1a: Dusclops|Sitrus Berry|[from] stealeat|[move] {}|[of] p2a: Venusaur".format(
+                move_name
+            ),
+            "|-heal|p2a: Venusaur|100/100|[from] item: Sitrus Berry",
+        )
+        assert self.battle.user.active.item is None
+        assert self.battle.opponent.active.item == item
 
     def test_iron_ball_halves_speed(self):
         self.battle.user.active.stats[constants.SPEED] = 100
