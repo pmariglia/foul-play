@@ -150,6 +150,32 @@ def check_one_generation(formats: list[str]):
         )
 
 
+def download_team_format_data(formats: list[str]):
+    from fp.constants import BattleType
+    from fp.format_spec import FormatSpec
+
+    from fuzz.harness import requires_team
+    from fuzz.teams import download_set_data
+
+    for pokemon_format in formats:
+        if not requires_team(pokemon_format):
+            continue
+        if FormatSpec.from_format_string(pokemon_format).battle_type == BattleType.BSS:
+            sys.exit(
+                "{}: choosing which pokemon to bring is not supported".format(
+                    pokemon_format
+                )
+            )
+        try:
+            download_set_data(pokemon_format)
+        except (ValueError, KeyError, OSError) as e:
+            sys.exit(
+                "{}: could not get the usage stats to make teams with: {}".format(
+                    pokemon_format, e
+                )
+            )
+
+
 def battle_plan(args, worker_id=0, jobs=1):
     """
     The (format, seed) of every battle this worker runs. Battle `i` of the run always has the
@@ -182,6 +208,7 @@ async def _run_worker(args, worker_id, jobs, stop_event):
         PSDriver,
         configure_foulplay,
         prepare_format,
+        prepare_random_teams,
         run_one_battle,
     )
 
@@ -195,6 +222,7 @@ async def _run_worker(args, worker_id, jobs, stop_event):
 
     for pokemon_format in sorted(set(parse_formats(args))):
         prepare_format(pokemon_format)
+        prepare_random_teams(pokemon_format)
 
     driver = PSDriver(args.ps_dir)
     await driver.start()
@@ -358,6 +386,7 @@ def main(argv=None):
             )
         )
     check_one_generation(parse_formats(args))
+    download_team_format_data(parse_formats(args))
     if args.seed is None:
         args.seed = str(random.randrange(2**32))
     if args.out_dir is None:

@@ -10,7 +10,9 @@
  * Talks JSON lines over stdin/stdout:
  *
  *   in:  {"cmd": "start", "format": "gen9randombattle", "seed": "gen5,...",
- *         "p1": {"name": "...", "seed": "gen5,..."}, "p2": {...}, "roomid": "battle-..."}
+ *         "p1": {"name": "...", "seed": "gen5,...", "team": "<packed team>" or null}, "p2": {...},
+ *         "roomid": "battle-..."}
+ *        {"cmd": "validate", "format": "gen9ou", "team": "<packed team>"}
  *        {"cmd": "choose", "side": "p1", "choice": "move 1"}
  *        {"cmd": "inputlog"}
  *
@@ -19,6 +21,7 @@
  *        {"type": "frame", "side": "p1", "data": ">battle-...\n|move|..."}
  *        {"type": "end", "winner": "...", "turns": 12, "inputLog": [...]}
  *        {"type": "inputlog", "inputLog": [...]}
+ *        {"type": "validated", "problems": ["..."], "export": "<the team in PS's export format>"}
  *        {"type": "driver_error", "message": "...", "stack": "..."}
  */
 
@@ -200,10 +203,25 @@ function send(type, data) {
 	}
 }
 
+/** What the server does with a team before a battle. The validator also corrects the team */
+function validateTeam(format, packed) {
+	const team = sim.Teams.unpack(packed);
+	const problems = sim.TeamValidator.get(format).validateTeam(team) || [];
+	return { team, problems };
+}
+
 function start(cmd) {
 	roomid = cmd.roomid;
 	rqid = 0;
 	disguises = [];
+
+	const teams = {};
+	for (const side of SIDES) {
+		if (!cmd[side].team) continue;
+		const { team, problems } = validateTeam(cmd.format, cmd[side].team);
+		if (problems.length) throw new Error(`${side}'s team is not legal: ${problems.join('; ')}`);
+		teams[side] = team;
+	}
 
 	// the server sends these before any sim output
 	const names = SIDES.map(s => cmd[s].name);
@@ -214,7 +232,7 @@ function start(cmd) {
 	battle = new sim.Battle({ formatid: cmd.format, seed: cmd.seed, send });
 	trackIllusions();
 	for (const side of SIDES) {
-		battle.setPlayer(side, { name: cmd[side].name, seed: cmd[side].seed });
+		battle.setPlayer(side, { name: cmd[side].name, seed: cmd[side].seed, team: teams[side] });
 		battle.sendUpdates();
 	}
 }
@@ -228,6 +246,11 @@ function handle(cmd) {
 		battle.choose(cmd.side, cmd.choice);
 		battle.sendUpdates();
 		break;
+	case 'validate': {
+		const { team, problems } = validateTeam(cmd.format, cmd.team);
+		emit({ type: 'validated', problems, export: sim.Teams.export(team) });
+		break;
+	}
 	case 'inputlog':
 		emit({ type: 'inputlog', inputLog: battle ? battle.inputLog : [] });
 		break;

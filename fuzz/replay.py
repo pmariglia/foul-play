@@ -24,7 +24,13 @@ import traceback
 import fp.run_battle
 
 from fuzz.detectors import FoulPlayLogCollector, ProtocolObserver
-from fuzz.harness import USERNAME, USERNAMES, configure_foulplay, prepare_format
+from fuzz.harness import (
+    USERNAME,
+    USERNAMES,
+    configure_foulplay,
+    prepare_format,
+    team_dict,
+)
 from fuzz.policy import POLICY_RNG
 from fuzz.state_check import STATE_CHECKER, StateChecker
 
@@ -104,7 +110,9 @@ async def replay(client, artifact, side):
     # the policy's choices feed foul-play's inference, so use the same RNG as the fuzz run
     POLICY_RNG.set(random.Random("{}-{}-policy".format(artifact["seed"], side)))
     try:
-        await fp.run_battle.pokemon_battle(client, artifact["format"], None)
+        await fp.run_battle.pokemon_battle(
+            client, artifact["format"], team_dict(artifact.get("teams"), side)
+        )
     except ReplayFinished:
         pass
 

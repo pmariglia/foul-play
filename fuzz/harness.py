@@ -23,16 +23,21 @@ from fp.config import FoulPlayConfig, SaveReplay
 from fp.data.mods.apply_mods import apply_mods
 from fp.format_spec import FormatSpec
 from fp.modes import BATTLE_MODES, battle_mode
+from fp.teams.team_converter import export_to_dict, export_to_packed
 
 from fuzz.detectors import BATTLE_FAILING_SEVERITIES, ProtocolObserver
 from fuzz.policy import POLICY_RNG, random_pick_move
 from fuzz.state_check import STATE_CHECKER, StateChecker
+from fuzz.teams import load_usage_stats, random_team
 
 DRIVER_JS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ps_driver.js")
 SIDES = ("p1", "p2")
 USERNAMES = {"p1": "fuzzbot-p1", "p2": "fuzzbot-p2"}
 
 USERNAME: ContextVar[str] = ContextVar("USERNAME")
+
+# format -> Smogon's usage stats, only for formats where the bots need a team
+_USAGE_STATS: dict[str, dict] = {}
 
 
 class _FuzzConfig(type(FoulPlayConfig)):
@@ -90,6 +95,12 @@ def configure_foulplay():
     fp.run_battle.async_update_battle = checked_update_battle
 
 
+def requires_team(pokemon_format: str) -> bool:
+    return battle_mode(
+        FormatSpec.from_format_string(pokemon_format).battle_type
+    ).requires_team
+
+
 def prepare_format(pokemon_format: str):
     """Load (and download, if not cached) any set data the battle mode needs"""
     FoulPlayConfig.pokemon_format = pokemon_format
@@ -100,6 +111,12 @@ def prepare_format(pokemon_format: str):
     mode = battle_mode(format_spec.battle_type)
     if not mode.requires_team and hasattr(mode, "datasets"):
         mode.datasets.initialize(format_spec)
+
+
+def prepare_random_teams(pokemon_format: str):
+    """To be called before `run_one_battle`. Replays do not need it, the artifact has the teams"""
+    if requires_team(pokemon_format):
+        _USAGE_STATS[pokemon_format] = load_usage_stats(pokemon_format)
 
 
 def derived_seed(*parts) -> str:
@@ -123,6 +140,7 @@ class PSDriver:
         self.states: dict[str, dict[int, dict]] = {}
         self.end: asyncio.Future | None = None
         self.input_log: asyncio.Future | None = None
+        self.validated: asyncio.Future | None = None
         self.errors: list[dict] = []
 
     async def start(self):
@@ -157,8 +175,14 @@ class PSDriver:
                 case "inputlog":
                     if self.input_log is not None and not self.input_log.done():
                         self.input_log.set_result(out["inputLog"])
+                case "validated":
+                    if self.validated is not None and not self.validated.done():
+                        self.validated.set_result(out)
                 case "driver_error":
                     self.errors.append(out)
+                    # the driver will not answer the command that failed
+                    if self.validated is not None and not self.validated.done():
+                        self.validated.set_exception(DriverError(out["message"]))
         error = DriverError("ps_driver.js exited with {}".format(self.proc.returncode))
         for queue in self.queues.values():
             queue.put_nowait(error)
@@ -167,7 +191,21 @@ class PSDriver:
         self.proc.stdin.write((json.dumps(cmd) + "\n").encode())
         await self.proc.stdin.drain()
 
-    async def new_battle(self, pokemon_format: str, seed: str, roomid: str):
+    async def validate_team(
+        self, pokemon_format: str, packed_team: str
+    ) -> tuple[list[str], str]:
+        """:returns: what is wrong with the team, and the team in PS's export format"""
+        self.validated = asyncio.get_running_loop().create_future()
+        await self._send(
+            {"cmd": "validate", "format": pokemon_format, "team": packed_team}
+        )
+        out = await asyncio.wait_for(self.validated, 30)
+        return out["problems"], out["export"]
+
+    async def new_battle(
+        self, pokemon_format: str, seed: str, roomid: str, teams: dict[str, str]
+    ):
+        """:param teams: side -> team in PS's export format, empty if PS generates the teams"""
         self.queues = {side: asyncio.Queue() for side in SIDES}
         self.states = {side: {} for side in SIDES}
         self.end = asyncio.get_running_loop().create_future()
@@ -179,7 +217,12 @@ class PSDriver:
                 "seed": seed,
                 "roomid": roomid,
                 **{
-                    side: {"name": USERNAMES[side], "seed": derived_seed(seed, side)}
+                    side: {
+                        "name": USERNAMES[side],
+                        "seed": derived_seed(seed, side),
+                        # packed by foul-play, like the team it sends to the server
+                        "team": export_to_packed(teams[side]) if teams else None,
+                    }
                     for side in SIDES
                 },
             }
@@ -292,6 +335,26 @@ def _exception_key(e: BaseException) -> str:
     return "{} @ fp/{}".format(type(e).__name__, where)
 
 
+async def random_teams(
+    driver: PSDriver, pokemon_format: str, seed: str
+) -> dict[str, str]:
+    if not requires_team(pokemon_format):
+        return {}
+    return {
+        side: await random_team(
+            random.Random("{}-{}-team".format(seed, side)),
+            _USAGE_STATS[pokemon_format],
+            lambda packed_team: driver.validate_team(pokemon_format, packed_team),
+        )
+        for side in SIDES
+    }
+
+
+def team_dict(teams: dict[str, str], side: str) -> list[dict] | None:
+    """The team as `fp/main.py` gives it to the battle"""
+    return export_to_dict(teams[side]) if teams else None
+
+
 async def run_one_battle(
     driver: PSDriver,
     observer: ProtocolObserver,
@@ -321,9 +384,12 @@ async def run_one_battle(
         USERNAME.set(USERNAMES[side])
         POLICY_RNG.set(random.Random("{}-{}-policy".format(seed, side)))
         STATE_CHECKER.set(StateChecker(side, driver.states[side], observer))
-        return await fp.run_battle.pokemon_battle(clients[side], pokemon_format, None)
+        return await fp.run_battle.pokemon_battle(
+            clients[side], pokemon_format, team_dict(teams, side)
+        )
 
-    await driver.new_battle(pokemon_format, seed, roomid)
+    teams = await random_teams(driver, pokemon_format, seed)
+    await driver.new_battle(pokemon_format, seed, roomid, teams)
     tasks = {side: asyncio.create_task(play(side)) for side in SIDES}
     done, pending = await asyncio.wait(
         tasks.values(), timeout=battle_timeout, return_when=asyncio.FIRST_EXCEPTION
@@ -405,6 +471,7 @@ async def run_one_battle(
                     "errors": result.errors,
                     "stop_findings": result.stop_findings,
                     "tracebacks": tracebacks,
+                    "teams": teams,
                     "input_log": input_log,
                     "frames": {side: c.frames for side, c in clients.items()},
                     "sent": {side: c.sent for side, c in clients.items()},

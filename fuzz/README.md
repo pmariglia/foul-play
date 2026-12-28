@@ -24,6 +24,20 @@ python -m fuzz.run --ps-dir ../pokemon-showdown --battles 200 --jobs 8 --formats
 python -m fuzz.run --ps-dir ../pokemon-showdown --battles 200 --jobs 8 --formats gen4randombattle,gen4ou
 ```
 
+### Teams
+
+In formats where you bring your own team, like `gen9ou`, both bots get a random one (`fuzz/teams.py`).
+Every pokemon and its ability, item, spread, moves and tera type are drawn from Smogon's usage stats
+for the format, and PS's team validator decides whether the result is legal. Popular choices are more
+likely, but less so than on the ladder, so that uncommon ones are tested too.
+
+- The teams depend on the battle's seed and on the stats, which are downloaded once and kept in
+  `fp/data/smogon_stats_cache`. After deleting that cache, a `--battle-seed` may give other teams.
+- Artifacts contain the teams, so replaying them does not depend on the stats.
+- Battles are much slower than random battles, because foul-play compares the damage of every attack
+  to hundreds of possible sets. Use more `--jobs`.
+- BSS formats are not supported.
+
 Like `fp/main.py`, the fuzzer applies the generation's data mods (`fp/data/mods/apply_mods.py`:
 pokedex, move and type chart changes) before the battles. They change foul-play's data for the
 whole process, so all the formats of one run must be from the same generation; run each
@@ -53,7 +67,8 @@ when `--until-finding` stopped on a finding.
 and signatures. Battles with errors also write `failures/<format>-<seed>.json` containing the
 tracebacks, every frame each bot received, every message each bot sent, and the PS input log.
 
-A battle is fully determined by its seed (teams, PS RNG and both bots' choices), so a failure can
+A battle is fully determined by its seed (teams, PS RNG and both bots' choices, see [Teams](#teams)
+for the exception), so a failure can
 be re-run on its own, e.g. against a different PS commit:
 
 ```bash
@@ -173,6 +188,7 @@ in foul-play's other logic, and occasionally in the fuzzer itself.
 | `fuzz/run.py`       | the command line: runs the battles (in parallel with `--jobs`), collects findings, writes `report.json` |
 | `fuzz/harness.py`   | plays one battle: two foul-play bots in one process, with `FuzzClient` standing in for the websocket; writes the artifacts |
 | `fuzz/ps_driver.js` | a small Node process that runs PS's `sim.Battle` and frames its output the way `server/room-battle.ts` does |
+| `fuzz/teams.py`     | makes random legal teams for formats where the bots bring their own                            |
 | `fuzz/policy.py`    | picks a random move instead of running the search (`fp.modes.base.async_pick_move`)            |
 | `fuzz/detectors.py` | checks every line and request the bots receive (`ProtocolObserver`) and collects foul-play's log warnings |
 | `fuzz/state_check.py` | compares foul-play's battle state to PS's at every request                                   |
@@ -211,6 +227,7 @@ context.
 - `sent` holds every message each side sent, such as `/choose move tackle|12`, where `12` is the
   request id it answers.
 - `states` holds PS's real state at every request each side received, by request id.
+- `teams` holds both teams in PS's export format, in formats where the bots bring their own.
 - `input_log` is PS's own input log, which is enough to replay the battle inside PS.
 
 Artifacts get big. It is easier to load one with a few lines of Python (or `jq`) and print only the
