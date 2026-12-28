@@ -28,6 +28,7 @@
     "basePower": 80
   },
   "leechlife": {
+    "pp": 15,
     "basePower": 20
   },
   "mysticalfire": {

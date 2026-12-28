@@ -102,6 +102,12 @@ class TestGenerationMechanicsTable:
         assert 24 == GENERATIONS["gen9"].max_pp(15)
         assert 32 == GENERATIONS["gen9"].max_pp(20)
 
+    def test_max_pp_of_40_pp_moves(self):
+        for gen, mechanics in GENERATIONS.items():
+            if gen == "gen9champions":
+                continue
+            assert (61 if gen in ("gen1", "gen2") else 64) == mechanics.max_pp(40), gen
+
     def test_unknown_generation_raises(self):
         with pytest.raises(KeyError):
             generation_mechanics("gen0")

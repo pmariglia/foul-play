@@ -15,6 +15,11 @@ def _modern_max_pp(base_pp: int) -> int:
     return int(base_pp * 1.6)
 
 
+def _gen_1_2_max_pp(base_pp: int) -> int:
+    # pp could not be higher than 61
+    return min(61, _modern_max_pp(base_pp))
+
+
 def _champions_max_pp(base_pp: int) -> int:
     return int(int(base_pp / 5 + 1) * 4)
 
@@ -117,6 +122,7 @@ GEN3 = replace(
 )
 GEN2 = replace(
     GEN3,
+    max_pp=_gen_1_2_max_pp,
     taunt_duration_increments_end_of_turn=False,
     ability_weather_is_permanent=False,
     pressure_revealed_on_switch_in=True,

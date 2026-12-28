@@ -13,7 +13,8 @@
     "accuracy": 85
   },
   "drainpunch": {
-    "basePower": 60
+    "basePower": 60,
+    "pp": 5
   },
   "feint": {
     "basePower": 50
@@ -27,25 +28,29 @@
   },
   "futuresight": {
     "basePower": 80,
-    "accuracy": 90
+    "accuracy": 90,
+    "pp": 15
   },
   "gigadrain": {
     "basePower": 60
   },
   "highjumpkick": {
-    "basePower": 100
+    "basePower": 100,
+    "pp": 20
   },
   "iciclespear": {
     "basePower": 10
   },
   "jumpkick": {
-    "basePower": 85
+    "basePower": 85,
+    "pp": 25
   },
   "lastresort": {
     "basePower": 130
   },
   "petaldance": {
-    "basePower": 90
+    "basePower": 90,
+    "pp": 20
   },
   "sandtomb": {
     "basePower": 15,
@@ -55,7 +60,8 @@
     "basePower": 35
   },
   "thrash": {
-    "basePower": 90
+    "basePower": 90,
+    "pp": 20
   },
   "uproar": {
     "basePower": 50
@@ -71,7 +77,8 @@
     "accuracy": 80
   },
   "clamp": {
-    "accuracy": 75
+    "accuracy": 75,
+    "pp": 10
   },
   "cottonspore": {
     "accuracy": 85
@@ -119,5 +126,8 @@
       "failcopycat": 1,
       "noassist": 1
     }
+  },
+  "outrage": {
+    "pp": 15
   }
 }

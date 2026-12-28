@@ -57,6 +57,24 @@ class TestApplyMods:
         assert ["electric", "ghost"] == pokedex["rotomheat"][constants.TYPES]
         assert ["normal"] == pokedex["clefable"][constants.TYPES]
 
+    @pytest.mark.parametrize(
+        "move, pp_by_gen",
+        [
+            ("swordsdance", {3: 30, 4: 30, 5: 30, 6: 20, 9: 20}),
+            ("outrage", {3: 15, 4: 15, 5: 10, 9: 10}),
+            ("airslash", {4: 20, 5: 20, 6: 15, 9: 15}),
+            ("thief", {3: 10, 4: 10, 5: 10, 6: 25}),
+            ("drainpunch", {4: 5, 5: 10, 9: 10}),
+            ("leechlife", {3: 15, 6: 15, 7: 10, 9: 10}),
+        ],
+    )
+    def test_pp_changes_between_generations(self, move, pp_by_gen):
+        for gen, pp in pp_by_gen.items():
+            all_move_json.clear()
+            all_move_json.update(copy.deepcopy(self.saved_moves))
+            apply_mods(FormatSpec.from_format_string("gen{}ou".format(gen)))
+            assert pp == all_move_json[move][constants.PP], gen
+
     def test_gen1_type_chart_changes(self):
         apply_mods(FormatSpec.from_format_string("gen1ou"))
 

@@ -108,10 +108,12 @@
   },
   "rocktomb": {
     "basePower": 50,
-    "accuracy": 80
+    "accuracy": 80,
+    "pp": 10
   },
   "skullbash": {
-    "basePower": 100
+    "basePower": 100,
+    "pp": 15
   },
   "smellingsalts": {
     "basePower": 60
@@ -132,13 +134,15 @@
     "basePower": 95
   },
   "synchronoise": {
-    "basePower": 70
+    "basePower": 70,
+    "pp": 15
   },
   "technoblast": {
     "basePower": 85
   },
   "thief": {
-    "basePower": 40
+    "basePower": 40,
+    "pp": 10
   },
   "thunder": {
     "basePower": 120
@@ -147,7 +151,8 @@
     "basePower": 95
   },
   "vinewhip": {
-    "basePower": 35
+    "basePower": 35,
+    "pp": 15
   },
   "wakeupslap": {
     "basePower": 60
@@ -181,5 +186,38 @@
   },
   "naturepower": {
     "target": "self"
+  },
+  "acidarmor": {
+    "pp": 40
+  },
+  "airslash": {
+    "pp": 20
+  },
+  "barrier": {
+    "pp": 30
+  },
+  "covet": {
+    "pp": 40
+  },
+  "extrasensory": {
+    "pp": 30
+  },
+  "growth": {
+    "pp": 40
+  },
+  "minimize": {
+    "pp": 20
+  },
+  "sacredsword": {
+    "pp": 20
+  },
+  "submission": {
+    "pp": 25
+  },
+  "swordsdance": {
+    "pp": 30
+  },
+  "tailwind": {
+    "pp": 30
   }
 }

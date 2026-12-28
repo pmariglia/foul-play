@@ -8,5 +8,26 @@
   },
   "teleport": {
     "priority": 0
+  },
+  "bouncybubble": {
+    "pp": 15
+  },
+  "buzzybuzz": {
+    "pp": 15
+  },
+  "freezyfrost": {
+    "pp": 15
+  },
+  "sappyseed": {
+    "pp": 15
+  },
+  "sizzlyslide": {
+    "pp": 15
+  },
+  "sparklyswirl": {
+    "pp": 15
+  },
+  "zippyzap": {
+    "pp": 15
   }
 }
