@@ -1161,6 +1161,34 @@ def _apply_unannounced_move_effects(side, move_name: str, kwargs):
         side.baton_passing = True
 
 
+def _may_be_blocked_by_copied_dance(battle, side, msg: Move) -> bool:
+    """
+    A dance copied with dancer locks a choice item into the dance, so the move that was chosen for the
+    same turn fails without being used:
+
+    |move|p1a: Gardevoir|Quiver Dance|p1a: Gardevoir|[from] ability: Dancer
+    |move|p1a: Gardevoir|Healing Wish||[still]
+    |-fail|p1a: Gardevoir
+    """
+    dance = side.last_copied_dance
+    return (
+        dance.pokemon_name == side.active.name
+        and dance.turn == battle.turn
+        and dance.move != msg.move_id
+        and "still" in msg.kwargs
+        and msg.target is None
+        and msg.kwargs.from_ is None
+    )
+
+
+def _forget_choice_lock(side):
+    side.last_used_move = LastUsedMove(
+        pokemon_name=None,
+        move=side.last_used_move.move,
+        turn=side.last_used_move.turn,
+    )
+
+
 def move(battle, msg: Move):
     side = battle.side(msg.user.side)
     pkmn = side.active
@@ -1184,6 +1212,8 @@ def move(battle, msg: Move):
     # it uses no pp and does not lock the pokemon into it
     if side.dancer_activated:
         side.dancer_activated = False
+        if "still" not in msg.kwargs:
+            side.last_copied_dance = LastUsedMove(pkmn.name, msg.move_id, battle.turn)
         logger.info(
             "{} copied {} with dancer, not adding it to its moves".format(
                 pkmn.name, msg.move_id
@@ -1371,6 +1401,17 @@ def move(battle, msg: Move):
         logger.info("{} already has the move {}".format(pkmn.name, move_name))
     pkmn.forget_moves_of_undetected_zoroark()
 
+    may_be_blocked = _may_be_blocked_by_copied_dance(battle, side, msg)
+    if may_be_blocked and pkmn.item in constants.CHOICE_ITEMS:
+        logger.info(
+            "{} is locked into {}, it did not use {}".format(
+                pkmn.name, side.last_copied_dance.move, move_name
+            )
+        )
+        pkmn.acted_since_switch_in = True
+        _forget_choice_lock(side)
+        return
+
     # a move that locks the pokemon into it only uses pp on the turn that it was selected
     # e.g. outrage, or the second turn of solar beam
     if used_move is not None and move_object is not None and not continues_locked_move:
@@ -1443,6 +1484,10 @@ def move(battle, msg: Move):
             ),
             turn=battle.turn,
         )
+
+    # using another move next turn does not mean that it has no choice item
+    if may_be_blocked:
+        _forget_choice_lock(side)
 
     _apply_unannounced_move_effects(side, move_name, kwargs)
 
@@ -2248,11 +2293,7 @@ def set_item(battle, msg: Item):
     # so the move used before it no longer locks this pokemon
     if from_item_swapping_move:
         logger.info("{} is no longer locked into a move".format(side.active.name))
-        side.last_used_move = LastUsedMove(
-            pokemon_name=None,
-            move=side.last_used_move.move,
-            turn=side.last_used_move.turn,
-        )
+        _forget_choice_lock(side)
 
     if item in constants.SLOWING_ITEMS:
         side.active.forget_speed_range()

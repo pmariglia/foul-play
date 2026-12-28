@@ -12420,6 +12420,58 @@ class TestRemainingFuzzerFindings:
         assert self.battle.opponent.active.item == "whiteherb"
         assert self.battle.user.active.item is None
 
+    @pytest.mark.parametrize(
+        "item, dance, chosen, used",
+        [
+            (
+                "choicescarf",
+                "|p2a: Venusaur|[from] ability: Dancer",
+                "||[still]",
+                False,
+            ),
+            # it was locked into another move already
+            ("choicescarf", "||[still]", "||[still]", True),
+            # it was not blocked
+            (
+                "choicescarf",
+                "|p2a: Venusaur|[from] ability: Dancer",
+                "|p1a: Dusclops",
+                True,
+            ),
+            ("leftovers", "|p2a: Venusaur|[from] ability: Dancer", "||[still]", True),
+            (
+                constants.UNKNOWN_ITEM,
+                "|p2a: Venusaur|[from] ability: Dancer",
+                "||[still]",
+                True,
+            ),
+        ],
+    )
+    def test_choice_item_is_locked_into_a_copied_dance(self, item, dance, chosen, used):
+        side = self.battle.opponent
+        side.active.item = item
+        self.process(
+            "|-activate|p2a: Venusaur|ability: Dancer",
+            "|move|p2a: Venusaur|Quiver Dance" + dance,
+            "|move|p2a: Venusaur|Healing Wish" + chosen,
+        )
+        healing_wish = side.active.get_move("healingwish")
+        assert healing_wish.max_pp - healing_wish.current_pp == used
+        if not used:
+            assert side.last_used_move.pokemon_name is None
+
+    def test_failing_after_a_copied_dance_does_not_rule_out_a_choice_item(self):
+        self.battle.opponent.active.item = constants.UNKNOWN_ITEM
+        self.process(
+            "|-activate|p2a: Venusaur|ability: Dancer",
+            "|move|p2a: Venusaur|Quiver Dance|p2a: Venusaur|[from] ability: Dancer",
+            "|move|p2a: Venusaur|Healing Wish||[still]",
+            "|-fail|p2a: Venusaur",
+            "|turn|6",
+            "|move|p2a: Venusaur|Moonblast|p1a: Dusclops",
+        )
+        assert self.battle.opponent.active.can_have_choice_item
+
     def test_iron_ball_halves_speed(self):
         self.battle.user.active.stats[constants.SPEED] = 100
         self.battle.user.active.item = "ironball"

@@ -285,6 +285,8 @@ class Battler:
         # the item that the active pokemon lost since the last move started
         self.item_lost_during_move = None
         self.dancer_activated = False
+        # the last dance that was copied with dancer, which locks the holder of a choice item into it
+        self.last_copied_dance = LastUsedMove("", "", 0)
         # an immunity that is shown now is not about `last_used_move`: it did damage already, or
         # something else happened since, e.g. magic bounce reflected a move or synchronize activated
         self.last_used_move_is_over = False
