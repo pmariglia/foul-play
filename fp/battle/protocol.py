@@ -85,6 +85,7 @@ from fp.battle.inference import check_heavydutyboots
 from fp.battle.inference import could_have_ability
 from fp.battle.inference import could_ever_have_ability
 from fp.battle.inference import item_may_be_suppressed
+from fp.battle.inference import neutralizing_gas_is_active
 
 
 logger = logging.getLogger(__name__)
@@ -357,7 +358,12 @@ def user_just_switched_into_zoroark(battle, is_drag):
 
 
 def _booster_energy_is_not_needed(battle, pkmn: Pokemon) -> bool:
-    """Whether the field already activates the pokemon's ability, so that booster energy is not used"""
+    """
+    Whether booster energy is not used because the field already activates the pokemon's ability, or
+    because the ability is suppressed
+    """
+    if neutralizing_gas_is_active(battle):
+        return True
     return (
         battle.effective_weather == constants.Weather.SUN
         and could_have_ability(pkmn, "protosynthesis")
@@ -806,7 +812,13 @@ def _heal_or_damage(battle, msg: Heal | Damage):
         other_side = battle.user
         pkmn = battle.opponent.active
         if kwargs.is_from("revivalblessing", EffectKind.MOVE):
-            pkmn = side.find_reserve_pokemon_by_nickname(msg.pokemon.nickname)
+            pkmn = side.find_revived_pokemon(msg.pokemon.nickname)
+            if pkmn is None:
+                # e.g. a zoroark that fainted without its illusion being revealed
+                logger.warning(
+                    "Unknown pokemon was revived: {}".format(msg.pokemon.nickname)
+                )
+                return
 
         # opponent hp is given as a percentage
         if condition.fainted:
@@ -819,7 +831,13 @@ def _heal_or_damage(battle, msg: Heal | Damage):
         other_side = battle.opponent
         pkmn = battle.user.active
         if kwargs.is_from("revivalblessing", EffectKind.MOVE):
-            pkmn = side.find_reserve_pokemon_by_nickname(msg.pokemon.nickname)
+            pkmn = side.find_revived_pokemon(msg.pokemon.nickname)
+            if pkmn is None:
+                # e.g. a zoroark that fainted without its illusion being revealed
+                logger.warning(
+                    "Unknown pokemon was revived: {}".format(msg.pokemon.nickname)
+                )
+                return
         if condition.fainted:
             pkmn.hp = 0
         else:
@@ -1099,6 +1117,44 @@ def _continues_locked_move(battle, side, pkmn, move_name: str) -> bool:
     )
 
 
+def _apply_unannounced_move_effects(side, move_name: str, kwargs):
+    """
+    The effects of moves that nothing else in the protocol shows. A failed move has `[still]`:
+
+    |move|p2a: Lopunny|Healing Wish||[still]
+    |-fail|p2a: Lopunny
+    """
+    if "still" in kwargs:
+        return
+
+    pkmn = side.active
+    if move_name == "healingwish":
+        logger.info(
+            "{} used healingwish, setting side_condition to 1".format(pkmn.name)
+        )
+        side.side_conditions[constants.HEALING_WISH] = 1
+
+    elif move_name == "naturalgift":
+        if "zeffect" in kwargs or pkmn.item is None:
+            return
+        if pkmn.item == constants.UNKNOWN_ITEM:
+            logger.info("{} used up its berry".format(pkmn.name))
+            pkmn.item = None
+        else:
+            _remove_active_item(side, pkmn.item)
+
+    elif move_name == constants.WISH:
+        logger.info(
+            "{} used wish - expecting {} health of recovery next turn".format(
+                pkmn.name, pkmn.max_hp / 2
+            )
+        )
+        side.wish = (2, pkmn.max_hp / 2)
+
+    elif move_name == "batonpass":
+        side.baton_passing = True
+
+
 def move(battle, msg: Move):
     side = battle.side(msg.user.side)
     pkmn = side.active
@@ -1217,6 +1273,12 @@ def move(battle, msg: Move):
                 battle, side, opposing_pkmn, calling_move, move_name
             )
 
+    # the rest is about the move that the pokemon chose, but a called move has the same effects
+    if from_sleeptalk or (
+        kwargs.from_ is not None and kwargs.from_.id in MOVE_CALLING_MOVES
+    ):
+        _apply_unannounced_move_effects(side, move_name, kwargs)
+
     if from_sleeptalk:
         move_object = pkmn.get_move(move_name)
         if move_object is None and used_move is not None:
@@ -1281,15 +1343,6 @@ def move(battle, msg: Move):
     if move_name == "struggle":
         logger.info("Not adding struggle to {}'s moves".format(pkmn.name))
         return
-
-    # it fails if there is nothing to switch to
-    # |move|p2a: Lopunny|Healing Wish||[still]
-    # |-fail|p2a: Lopunny
-    if move_name == "healingwish" and "still" not in kwargs:
-        logger.info(
-            "{} used healingwish, setting side_condition to 1".format(pkmn.name)
-        )
-        side.side_conditions[constants.HEALING_WISH] = 1
 
     # if used_move is None then we don't know what the opponent used: don't add a move
     if used_move is not None:
@@ -1385,30 +1438,7 @@ def move(battle, msg: Move):
             turn=battle.turn,
         )
 
-    # the berry is used up without a message, unless it fails
-    if (
-        move_name == "naturalgift"
-        and "still" not in kwargs
-        and "zeffect" not in kwargs
-        and side.active.item is not None
-    ):
-        if side.active.item == constants.UNKNOWN_ITEM:
-            logger.info("{} used up its berry".format(pkmn.name))
-            side.active.item = None
-        else:
-            _remove_active_item(side, side.active.item)
-
-    # there is nothing special in the protocol for "wish" - it must be extracted here
-    if move_name == constants.WISH and "still" not in kwargs:
-        logger.info(
-            "{} used wish - expecting {} health of recovery next turn".format(
-                side.active.name, side.active.max_hp / 2
-            )
-        )
-        side.wish = (2, side.active.max_hp / 2)
-
-    if move_name == "batonpass":
-        side.baton_passing = True
+    _apply_unannounced_move_effects(side, move_name, kwargs)
 
 
 def setboost(battle, msg: SetBoost):
@@ -1539,6 +1569,17 @@ def activate(battle, msg: Activate):
             logger.info(
                 "{}'s {} has {} pp left after {}".format(
                     pkmn.name, spited_move.name, spited_move.current_pp, effect.id
+                )
+            )
+
+    # |-activate|p2a: Garchomp|move: Grudge|Outrage
+    if effect.id == "grudge" and msg.args:
+        drained_move = pkmn.get_move(normalize_name(msg.args[0]))
+        if drained_move is not None:
+            drained_move.current_pp = 0
+            logger.info(
+                "{}'s {} has no pp left after grudge".format(
+                    pkmn.name, drained_move.name
                 )
             )
 
@@ -2396,6 +2437,8 @@ def illusion_end(battle, msg: Replace):
         # (and its level) can be wrong. The replace message has the real details
         _correct_zoroark_details(side.active, Pokemon.from_details(msg.details))
 
+    if side is battle.opponent:
+        side.active.nickname = msg.pokemon.nickname
     side.active.zoroark_disguised_as = None
 
 

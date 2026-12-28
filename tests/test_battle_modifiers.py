@@ -10942,6 +10942,11 @@ class TestBoosterEnergy:
             "|-start|p2a: Opponent|quarkdriveatk",
         )
 
+    def test_not_ruled_out_when_neutralizing_gas_suppresses_the_ability(self):
+        self.battle.user.active = Pokemon("weezinggalar", 100)
+        self.battle.user.active.ability = "neutralizinggas"
+        assert not self.ruled_out_after("ironthorns")
+
     def test_stays_ruled_out_when_the_field_changes_later(self):
         assert self.ruled_out_after(
             "ironthorns",
@@ -12046,6 +12051,12 @@ class TestRemainingFuzzerFindings:
         self.process("|-activate|p2a: Venusaur|move: Spite|Tackle|4")
         assert tackle.current_pp == left
 
+    def test_grudge(self):
+        moves = [self.battle.opponent.active.add_move(m) for m in ("tackle", "growl")]
+        self.process("|-activate|p2a: Venusaur|move: Grudge|Tackle")
+        assert moves[0].current_pp == 0
+        assert moves[1].current_pp == moves[1].max_pp
+
     def test_spite_on_unknown_move(self):
         self.process("|-activate|p2a: Venusaur|move: Spite|Tackle|4")
         assert self.battle.opponent.active.moves == []
@@ -12295,6 +12306,50 @@ class TestRemainingFuzzerFindings:
         assert ruled_out == (
             constants.LIFE_ORB in self.battle.opponent.active.impossible_items
         )
+
+    @pytest.mark.parametrize(
+        "suffix, happens",
+        [
+            ("|p2a: Venusaur", True),
+            ("|p2a: Venusaur|[from] move: Metronome", True),
+            ("|p2a: Venusaur|[from] move: Sleep Talk", True),
+            ("||[still]", False),
+            ("||[from] move: Metronome|[still]", False),
+        ],
+    )
+    def test_unannounced_effects_of_called_moves(self, suffix, happens):
+        side = self.battle.opponent
+        for name in ("Healing Wish", "Wish", "Baton Pass", "Natural Gift"):
+            self.process("|move|p2a: Venusaur|" + name + suffix)
+        assert (side.side_conditions[constants.HEALING_WISH] == 1) == happens
+        assert (side.wish[0] > 0) == happens
+        assert side.baton_passing == happens
+        assert (side.active.item is None) == happens
+
+    @pytest.mark.parametrize("inferred", [True, False])
+    @pytest.mark.parametrize("revealed", [True, False])
+    def test_revived_zoroark(self, inferred, revealed):
+        # |-heal|p1: Zoroark|109/219|[from] move: Revival Blessing
+        self.battle.generation = "gen9"
+        side = self.battle.opponent
+        disguise = side.active
+        disguise.nickname = "Venusaur"
+        disguise.remember_before_switch_in()
+        if inferred:
+            zoroark = Pokemon("zoroarkhisui", 80)
+            side.reserve.append(zoroark)
+            _switch_active_with_zoroark_from_reserves(self.battle, side, zoroark)
+        if revealed:
+            self.process("|replace|p2a: Zoroark|Zoroark-Hisui, L80, M")
+        self.process("|faint|p2a: Zoroark", "|switch|p2a: Weedle|Weedle|100/100")
+
+        # it cannot be known which one it is if nothing gave the zoroark away
+        self.process("|-heal|p2: Zoroark|50/100|[from] move: Revival Blessing")
+        revived = [p.name for p in side.reserve if 0 < p.hp < p.max_hp]
+        assert revived == (["zoroarkhisui"] if inferred or revealed else [])
+
+    def test_trump_card_pp_is_not_boosted(self):
+        assert Move("trumpcard").max_pp == 5
 
     def test_iron_ball_halves_speed(self):
         self.battle.user.active.stats[constants.SPEED] = 100

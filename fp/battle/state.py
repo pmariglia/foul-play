@@ -427,6 +427,22 @@ class Battler:
                 return reserve_pkmn
         return None
 
+    def find_revived_pokemon(self, pkmn_nickname):
+        pkmn = self.find_reserve_pokemon_by_nickname(pkmn_nickname)
+        if pkmn is not None:
+            return pkmn
+        # the nickname of a zoroark that was only inferred is not known
+        return next(
+            (
+                p
+                for p in self.reserve
+                if p.nickname is None
+                and p.hp <= 0
+                and p.name in ("zoroark", "zoroarkhisui")
+            ),
+            None,
+        )
+
     def lock_active_pkmn_first_turn_moves(self):
         # disable firstimpression and fakeout if the active pokemon has had a turn
         if self.active.acted_since_switch_in:
@@ -1111,6 +1127,9 @@ class Move:
 
         if move_json[constants.PP] == 1:
             self.max_pp = 1
+        elif name == "trumpcard":
+            # its pp cannot be boosted
+            self.max_pp = move_json[constants.PP]
         else:
             self.max_pp = current_generation_mechanics().max_pp(move_json[constants.PP])
 
