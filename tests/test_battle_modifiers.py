@@ -13,6 +13,7 @@ from fp.modes.battle_factory import BattleFactoryMode
 from fp.modes.random_battle import RandomBattleMode
 from fp.modes.standard_battle import StandardBattleMode
 from fp.data import pokedex
+from fp.generations import generation_mechanics
 from fp.data.sets import (
     BattleFactoryTeamDatasets,
     PredictedPokemonSet,
@@ -32,6 +33,7 @@ from fp.battle.state import DamageDealt
 from fp.battle.state import boost_multiplier_lookup
 
 from fp.battle.protocol import (
+    process_first_battle_updates,
     request,
     fieldstart,
     fieldend,
@@ -10994,6 +10996,24 @@ class TestTemporaryFormes:
         self.process(self.SWITCH_OUT)
         assert "palafinhero" == pkmn.name
 
+    @pytest.mark.parametrize(
+        "tera, leaves, expected",
+        [
+            (True, SWITCH_OUT, "morpekohangry"),
+            (True, "|faint|p2a: Morpeko", "morpeko"),
+            (False, SWITCH_OUT, "morpeko"),
+        ],
+    )
+    def test_terastallized_morpeko_keeps_its_forme(self, tera, leaves, expected):
+        pkmn = Pokemon("morpeko", 100)
+        self.battle.opponent.active = pkmn
+        self.process(
+            "|-formechange|p2a: Morpeko|Morpeko-Hangry||[from] ability: Hunger Switch",
+            *(["|-terastallize|p2a: Morpeko|Electric"] if tera else []),
+            leaves,
+        )
+        assert expected == pkmn.name
+
     def test_transformed_pokemon_reverts_to_itself(self):
         pkmn = Pokemon("ditto", 100)
         self.battle.opponent.active = pkmn
@@ -11220,3 +11240,155 @@ class TestIntimidateNotRevealedOnSwitchIn:
         assert ruled_out == ("intimidate" in arbok.impossible_abilities)
         # the other abilities do not depend on it
         assert "pressure" in arbok.impossible_abilities
+
+
+class TestTransformedUserPokemon:
+    TRANSFORM = "|-transform|p1a: Ditto|p2a: Garchomp|[from] ability: Imposter"
+    COPIED_MOVES = ["earthquake", "outrage", "revivalblessing", "hiddenpowerice60"]
+
+    @pytest.fixture(autouse=True)
+    def _setup(self):
+        self.battle = Battle(None)
+        self.battle.generation = "gen9"
+        self.battle.mode = StandardBattleMode()
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.ditto = Pokemon("ditto", 100)
+        self.ditto.nickname = "Ditto"
+        self.ditto.ability = "imposter"
+        self.ditto.add_move("transform").current_pp = 3
+        self.battle.user.active = self.ditto
+        self.battle.user.reserve = [Pokemon("weedle", 100)]
+        self.battle.user.last_selected_move = LastUsedMove("ditto", "earthquake", 0)
+        # only one of the opponent's moves is known, and its ability is not
+        self.battle.opponent.active = Pokemon("garchomp", 100)
+        self.battle.opponent.active.add_move("earthquake")
+
+    def request(self, moves, ability="roughskin"):
+        # no moves to choose from: a turn where the bot waits
+        return {
+            "rqid": 1,
+            "wait": True,
+            "side": {
+                "name": "Bot",
+                "id": "p1",
+                "pokemon": [
+                    {
+                        "ident": "p1: Ditto",
+                        "details": "Ditto, L100",
+                        "condition": "200/200",
+                        "active": True,
+                        "stats": {"atk": 1, "def": 1, "spa": 1, "spd": 1, "spe": 1},
+                        "moves": moves,
+                        "baseAbility": "imposter",
+                        "ability": ability,
+                        "item": "choicescarf",
+                        "pokeball": "pokeball",
+                        "reviving": False,
+                    }
+                ],
+            },
+        }
+
+    def update(self, messages, *args, **kwargs):
+        request = "|request|" + json.dumps(self.request(*args, **kwargs))
+        update_battle(self.battle, "\n".join([*messages, request]))
+
+    def pp(self):
+        return {m.name: m.current_pp for m in self.ditto.moves}
+
+    def test_moves_and_ability_are_taken_from_the_request(self):
+        self.update([self.TRANSFORM], self.COPIED_MOVES)
+        # a move with 1 pp does not get 5
+        assert {
+            "earthquake": 5,
+            "outrage": 5,
+            "revivalblessing": 1,
+            "hiddenpowerice60": 5,
+        } == self.pp()
+        assert "roughskin" == self.ditto.ability
+        # its stats are not in the request
+        assert 1 != self.ditto.stats[constants.ATTACK]
+
+    def test_pp_of_a_copied_move_is_tracked(self):
+        self.update([self.TRANSFORM], self.COPIED_MOVES)
+        self.update(["|move|p1a: Ditto|Outrage|p2a: Garchomp"], self.COPIED_MOVES)
+        assert 4 == self.pp()["outrage"]
+
+    def test_copied_move_that_was_not_known_when_used(self):
+        self.battle.msg_list = [
+            self.TRANSFORM,
+            "|move|p1a: Ditto|Outrage|p2a: Garchomp",
+        ]
+        process_battle_updates(self.battle)
+        assert {"earthquake": 5, "outrage": 4} == self.pp()
+
+    def test_hidden_power_does_not_keep_the_type_of_its_target(self):
+        self.battle.opponent.active.add_move("hiddenpowerfire60")
+        self.update([self.TRANSFORM], self.COPIED_MOVES)
+        assert set(self.COPIED_MOVES) == set(self.pp())
+
+    def test_own_moves_and_ability_come_back_after_switching_out(self):
+        self.update([self.TRANSFORM], self.COPIED_MOVES)
+        self.battle.msg_list = ["|switch|p1a: Weedle|Weedle, L100|100/100"]
+        process_battle_updates(self.battle)
+        assert {"transform": 3} == self.pp()
+        assert "imposter" == self.ditto.ability
+
+    def test_ability_stays_unknown_when_the_request_does_not_have_it(self, monkeypatch):
+        monkeypatch.setattr(
+            "fp.battle.state.current_generation_mechanics",
+            lambda: generation_mechanics("gen6"),
+        )
+        self.update([self.TRANSFORM], self.COPIED_MOVES, ability=None)
+        assert self.ditto.ability is None
+
+    def test_leading_ditto_does_not_keep_the_copied_moves(self):
+        # the first request comes after the transformation
+        self.ditto.moves = [Move(m) for m in self.COPIED_MOVES]
+        self.battle.request = Request.from_json(self.request(self.COPIED_MOVES))
+        self.battle.msg_list = [self.TRANSFORM]
+        process_first_battle_updates(self.battle)
+        assert set(self.COPIED_MOVES) == set(self.pp())
+        assert "roughskin" == self.ditto.ability
+
+        self.battle.msg_list = ["|switch|p1a: Weedle|Weedle, L100|100/100"]
+        process_battle_updates(self.battle)
+        assert {} == self.pp()
+
+
+def test_opponents_moves_come_back_after_it_was_transformed():
+    battle = Battle(None)
+    battle.generation = "gen9"
+    battle.mode = StandardBattleMode()
+    battle.user.name = "p1"
+    battle.opponent.name = "p2"
+    battle.user.active = Pokemon("garchomp", 100)
+    battle.user.active.add_move("earthquake")
+    battle.user.last_selected_move = LastUsedMove("garchomp", "earthquake", 0)
+    mew = Pokemon("mew", 100)
+    battle.opponent.active = mew
+    battle.msg_list = [
+        "|move|p2a: Mew|Transform|p1a: Garchomp",
+        "|-transform|p2a: Mew|p1a: Garchomp",
+    ]
+    process_battle_updates(battle)
+    assert [("earthquake", 5)] == [(m.name, m.current_pp) for m in mew.moves]
+
+    battle.msg_list = ["|switch|p2a: Weedle|Weedle, L100|100/100"]
+    process_battle_updates(battle)
+    assert [("transform", 15)] == [(m.name, m.current_pp) for m in mew.moves]
+
+
+@pytest.mark.parametrize(
+    "name, forme, ability",
+    [
+        ("palafin", "Palafin-Hero", "zerotohero"),
+        ("mimikyu", "Mimikyu-Busted", "disguise"),
+        ("terapagos", "Terapagos-Terastal", "terashell"),
+    ],
+)
+def test_permanent_forme_change_sets_the_ability(name, forme, ability):
+    pkmn = Pokemon(name, 100)
+    pkmn.forme_change(forme)
+    assert ability == pkmn.ability

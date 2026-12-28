@@ -269,7 +269,8 @@ def switch_or_drag(battle, msg: Switch):
                 side.active.base_stats, side.active.level
             )
             side.active.ability = side.active.original_ability
-            side.active.moves = []
+            side.active.moves = side.active.moves_before_transform or []
+            side.active.moves_before_transform = None
             side.active.types = pokedex[side.active.name][constants.TYPES]
 
         if (
@@ -2521,6 +2522,7 @@ def transform(battle, msg: Transform):
 
     if constants.TRANSFORM not in side.active.volatile_statuses:
         side.active.volatile_statuses.append(constants.TRANSFORM)
+        side.active.moves_before_transform = side.active.moves
 
     transformed_into = other_side.active
     side.active.stats = deepcopy(transformed_into.stats)
@@ -2529,7 +2531,7 @@ def transform(battle, msg: Transform):
     side.active.boosts = deepcopy(transformed_into.boosts)
 
     for mv in side.active.moves:
-        mv.current_pp = 5
+        mv.set_copied_pp()
 
     kwargs = msg.kwargs
     if kwargs.from_ is not None and kwargs.from_.kind == EffectKind.ABILITY:
@@ -2544,6 +2546,15 @@ def turn(battle, msg: Turn):
     battle.turn = msg.number
     logger.info("")
     logger.info("Turn: {}".format(battle.turn))
+
+
+def process_first_battle_updates(battle: Battle):
+    """To be called with the messages from the start of the battle, after the first request is applied"""
+    process_battle_updates(battle)
+    # a ditto that leads has transformed before the first request, which lists the moves it copied.
+    # They were taken for its own moves
+    battle.user.active.moves_before_transform = None
+    battle.user.sync_active_from_request(battle.request)
 
 
 def noinit(battle, msg: NoInit):
@@ -2569,7 +2580,7 @@ def update_battle(battle: Battle, msg: str):
             request(battle, parsed)
             process_battle_updates(battle)
             # the request describes the battle after the messages that came before it
-            battle.user.sync_active_stats_from_request(battle.request)
+            battle.user.sync_active_from_request(battle.request)
             return not battle.wait
         else:
             battle.msg_list.append(line)

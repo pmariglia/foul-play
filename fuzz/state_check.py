@@ -98,6 +98,14 @@ def _none_if_empty(value):
     return None if value in ("", "none") else value
 
 
+def _is_spent_z_crystal(foul_play_item, ps_item) -> bool:
+    """
+    foul-play drops the crystal once it is used on purpose, so that a second z-move is not expected.
+    PS keeps it because it is still a held item
+    """
+    return foul_play_item is None and ps_item is not None and ps_item.endswith("iumz")
+
+
 def _hp_fraction(hp, max_hp) -> float:
     return hp / max_hp if max_hp else 0.0
 
@@ -380,7 +388,9 @@ def _compare_opponent_pokemon(
                 "ruled out",
                 "has {}".format(ps_item),
             )
-    elif _none_if_empty(pkmn.item) != ps_item:
+    elif _none_if_empty(pkmn.item) != ps_item and not _is_spent_z_crystal(
+        _none_if_empty(pkmn.item), ps_item
+    ):
         name = "inferred item" if pkmn.item_inferred else "item"
         yield wrong(name, pkmn.item, ps_item)
 
@@ -443,6 +453,16 @@ def _compare_user(battle: Battle, ps: dict, side: str, other: str):
                 _none_if_empty(ps_pkmn["ability"]),
             ),
         ):
+            if name == "item" and _is_spent_z_crystal(foul_play, truth):
+                continue
+            if (
+                name == "ability"
+                and foul_play is None
+                and ps_pkmn["transformed"]
+                and battle.request.side.pokemon[pkmn.index - 1].ability is None
+            ):
+                # gen1-6 requests do not have the current ability, see `_compare_user_pokemon`
+                continue
             if foul_play != truth:
                 yield Mismatch(
                     "user tracked {}".format(name), pkmn.name, foul_play, truth

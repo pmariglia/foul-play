@@ -383,3 +383,16 @@ def test_unburden_without_the_ability(battle, ps, who, ability, is_mismatch):
     active.volatile_statuses.append("unburden")
     active.ability = ability
     assert is_mismatch == ("{} volatile unburden".format(who) in keys(battle, ps))
+
+
+@pytest.mark.parametrize(
+    "ps_item, is_mismatch", [("flyiniumz", False), ("leftovers", True)]
+)
+@pytest.mark.parametrize("who, side", [("user", "p1"), ("opponent", "p2")])
+def test_only_a_spent_z_crystal_can_be_missing(
+    battle, ps, who, side, ps_item, is_mismatch
+):
+    getattr(battle, who).active.item = None
+    ps["sides"][side]["pokemon"][0]["item"] = ps_item
+    name = "user tracked item" if who == "user" else "opponent item"
+    assert is_mismatch == (name in keys(battle, ps))

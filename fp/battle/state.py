@@ -546,25 +546,29 @@ class Battler:
         ), f"Didn't find exactly 1 {pokedex_name}, pokemon: {request.side.pokemon}"
         self._set_active_stats_if_same_forme(request_active_pkmn[0])
 
-    def sync_active_stats_from_request(self, request: Request):
+    def sync_active_from_request(self, request: Request):
         """
-        Takes the active pokemon's stats from a request once the messages it summarizes have been
-        processed: the request and the battle then describe the same moment, so a temporary forme
-        that lasts across turns (e.g. aegislash-blade) gets its exact stats
+        Takes what the messages do not tell about the active pokemon from a request, once the messages
+        it summarizes have been processed: the request and the battle then describe the same moment, so
+        - a temporary forme that lasts across turns (e.g. aegislash-blade) gets its exact stats
+        - all the moves of a transformed pokemon are known, not only those its target had revealed
         """
         request_active_pkmn = [p for p in request.side.pokemon if p.active]
-        if (
-            self.active is None
-            or len(request_active_pkmn) != 1
-            # PS keeps the pokemon's own stats in the request while it is transformed
-            or constants.TRANSFORM in self.active.volatile_statuses
-        ):
+        if self.active is None or len(request_active_pkmn) != 1:
             return
         pkmn_info = request_active_pkmn[0]
         if (
             self.active.nickname is not None
             and pkmn_info.ident.nickname != self.active.nickname
         ):
+            return
+
+        if self.active.ability is None:
+            self.active.ability = _current_ability(self.active, pkmn_info)
+        self.active.sync_moves(pkmn_info.moves)
+
+        if constants.TRANSFORM in self.active.volatile_statuses:
+            # PS keeps the pokemon's own stats in the request while it is transformed
             return
 
         # no forme check: a temporary forme is not shown in the request's details,
@@ -739,6 +743,8 @@ class Pokemon:
         self.forme_changed = False
         # the attributes of the forme that a temporary forme (e.g. aegislash-blade) reverts to
         self.before_temporary_forme = None
+        # the pokemon's own moves, kept while it is transformed
+        self.moves_before_transform = None
         self.original_ability = None
         self.fainted = False
         self.reviving = False
@@ -815,7 +821,7 @@ class Pokemon:
         # only a permanent forme change comes with another ability. It replaces the pokemon's own
         # ability too, so an earlier one (e.g. trace) does not come back when it switches out
         if permanent:
-            self.ability = new_pokemon.ability
+            self.ability = normalize_name(pokedex[self.name][constants.ABILITIES]["0"])
             self.original_ability = None
         self.types = new_pokemon.types
         self.forme_changed = True
@@ -824,6 +830,15 @@ class Pokemon:
         """To be called when the pokemon leaves the field"""
         before = self.before_temporary_forme
         if before is None:
+            return
+
+        if (
+            self.terastallized
+            and self.name.startswith("morpeko")
+            and constants.TRANSFORM not in self.volatile_statuses
+            and self.hp > 0
+        ):
+            # terastallizing keeps morpeko in its forme until it faints
             return
 
         logger.info("{} reverts to {}".format(self.name, before["name"]))
@@ -911,11 +926,27 @@ class Pokemon:
     def add_move(self, move_name: str):
         try:
             new_move = Move(move_name)
+            if constants.TRANSFORM in self.volatile_statuses:
+                new_move.set_copied_pp()
             self.moves.append(new_move)
             return new_move
         except KeyError:
             logger.warning("{} is not a known move".format(move_name))
             return None
+
+    def sync_moves(self, move_names: list[str]):
+        """Makes the moves match a complete list of them, keeping the pp that is known"""
+        for name in move_names:
+            move = self.get_move(name)
+            if move is None:
+                self.add_move(name)
+            elif move.name.startswith(constants.HIDDEN_POWER):
+                # hidden power copied by transform does not keep its type
+                move.name = Move(name).name
+        if constants.TRANSFORM in self.volatile_statuses:
+            self.moves = [
+                m for m in self.moves if any(self.get_move(n) is m for n in move_names)
+            ]
 
     def remove_move(self, move_name: str):
         for mv in self.moves:
@@ -976,6 +1007,10 @@ class Move:
         self.disabled = False
         self.can_z = False
         self.current_pp = self.max_pp
+
+    def set_copied_pp(self):
+        """The pp of a move that was copied by transform"""
+        self.current_pp = min(5, self.max_pp)
 
     def __eq__(self, other):
         return self.name == other.name

@@ -1,7 +1,7 @@
 import logging
 
 from fp.battle.protocol_messages import Move
-from fp.battle.protocol import process_battle_updates
+from fp.battle.protocol import process_first_battle_updates
 from fp.battle.helpers import maximum_ev
 from fp.config import FoulPlayConfig
 from fp.constants import BattleType
@@ -62,7 +62,7 @@ class StandardBattleMode(BattleMode):
             self.team_datasets.initialize(battle.format_spec, unique_pkmn_names)
 
             # apply the messages that were held onto
-            process_battle_updates(battle)
+            process_first_battle_updates(battle)
 
             best_move = await async_pick_move(battle)
             await ps_websocket_client.send_message(battle.battle_tag, best_move)

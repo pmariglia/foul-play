@@ -2,7 +2,7 @@ import logging
 
 from fp import constants
 from fp.battle.protocol_messages import Move
-from fp.battle.protocol import _correct_zoroark_details, process_battle_updates
+from fp.battle.protocol import _correct_zoroark_details, process_first_battle_updates
 from fp.battle.helpers import random_battles_evs, type_effectiveness_modifier
 from fp.battle.state import Pokemon
 from fp.config import FoulPlayConfig
@@ -50,7 +50,7 @@ class RandomBattleMode(BattleMode):
         await get_first_request(ps_websocket_client, battle)
 
         # apply the messages that were held onto
-        process_battle_updates(battle)
+        process_first_battle_updates(battle)
 
         best_move = await async_pick_move(battle)
         await ps_websocket_client.send_message(battle.battle_tag, best_move)
