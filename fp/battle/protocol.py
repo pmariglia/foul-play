@@ -3081,6 +3081,7 @@ def update_battle(battle: Battle, msg: str):
             process_battle_updates(battle)
             # the request describes the battle after the messages that came before it
             resolve_unannounced_pressure(battle)
+            resolve_unrevealed_sticky_barb(battle)
             battle.user.sync_active_from_request(battle.request)
             return not battle.wait
         else:
@@ -3206,11 +3207,20 @@ def move_sticky_barb(battle: Battle, attacking_side, move_name: str):
     attacker = attacking_side.active
     defending_side = battle.other_side(attacking_side)
     if (
-        defending_side.active.item != "stickybarb"
-        or attacker.item is not None
+        attacker.item is not None
         or attacker.ability == "longreach"
         or "contact" not in all_move_json[move_name][constants.FLAGS]
     ):
+        return
+
+    if (
+        attacking_side is battle.user
+        and defending_side.active.item == constants.UNKNOWN_ITEM
+    ):
+        battle.maybe_took_sticky_barb = (attacker, defending_side.active)
+        return
+
+    if defending_side.active.item != "stickybarb":
         return
 
     logger.info(
@@ -3220,6 +3230,30 @@ def move_sticky_barb(battle: Battle, attacking_side, move_name: str):
     attacker.item = "stickybarb"
     attacker.item_inferred = False
     attacker.knocked_off = False
+
+
+def resolve_unrevealed_sticky_barb(battle: Battle):
+    """
+    To be called with the request that follows the messages: it shows whether the bot's pokemon took a
+    sticky barb that the opponent had not revealed
+    """
+    if battle.maybe_took_sticky_barb is None:
+        return
+    attacker, defender = battle.maybe_took_sticky_barb
+    battle.maybe_took_sticky_barb = None
+
+    if attacker.item is None and any(
+        p.item == "stickybarb"
+        and normalize_name(p.details.species) in (attacker.name, attacker.base_name)
+        for p in battle.request.side.pokemon
+    ):
+        logger.info("{} got the sticky barb of {}".format(attacker.name, defender.name))
+        attacker.item = "stickybarb"
+        attacker.item_inferred = False
+        attacker.knocked_off = False
+        defender.item = None
+        if defender.removed_item is None:
+            defender.removed_item = "stickybarb"
 
 
 # end-of-turn damage that happens after leftovers would have healed

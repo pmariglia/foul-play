@@ -108,6 +108,8 @@ class Battle:
         self.battle_type = None
         self.mode = None
         self.ruled_out_sets = RuledOutSets()
+        # (the bot's pokemon, the opponent's) when the first may have taken a sticky barb by contact
+        self.maybe_took_sticky_barb = None
         self.pokemon_format = ""
         self.generation = None
         self.time_remaining = None

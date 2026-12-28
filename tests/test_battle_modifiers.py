@@ -85,6 +85,7 @@ from fp.battle.inference import update_dataset_possibilities
 from fp.battle.protocol import singleturn
 from fp.battle.protocol import transform
 from fp.battle.protocol import process_battle_updates
+from fp.battle.protocol import resolve_unrevealed_sticky_barb
 from fp.battle.protocol import upkeep
 from fp.battle.protocol import inactive
 from fp.battle.protocol import sethp
@@ -11424,6 +11425,54 @@ class TestGemStickyBarbAndHealingWish:
     def process(self, *messages):
         self.battle.msg_list = list(messages)
         process_battle_updates(self.battle)
+
+    @pytest.mark.parametrize(
+        "move, opponent_item, request_item, taken",
+        [
+            ("tackle", constants.UNKNOWN_ITEM, "stickybarb", True),
+            ("tackle", constants.UNKNOWN_ITEM, "", False),
+            # did not make contact, so it came from somewhere else
+            ("swift", constants.UNKNOWN_ITEM, "stickybarb", False),
+            ("tackle", "leftovers", "stickybarb", False),
+        ],
+    )
+    def test_request_shows_unrevealed_sticky_barb(
+        self, move, opponent_item, request_item, taken
+    ):
+        medicham, drifblim = self.battle.user.active, self.battle.opponent.active
+        medicham.item = None
+        drifblim.item = opponent_item
+        drifblim.types = ["flying"]
+        self.process(
+            "|move|p1a: Medicham|{}|p2a: Drifblim".format(move),
+            "|-damage|p2a: Drifblim|90/100",
+            # it may have left the field by the time of the request
+            "|switch|p2a: Pidgey|Pidgey, M|100/100",
+        )
+        self.battle.request = Request.from_json(
+            {
+                "rqid": 5,
+                "side": {
+                    "id": "p1",
+                    "pokemon": [
+                        {
+                            "ident": "p1: Medicham",
+                            "details": "Medicham, M",
+                            "condition": "261/261",
+                            "active": True,
+                            "stats": {},
+                            "moves": [],
+                            "baseAbility": "purepower",
+                            "item": request_item,
+                        }
+                    ],
+                },
+            }
+        )
+        resolve_unrevealed_sticky_barb(self.battle)
+        assert medicham.item == ("stickybarb" if taken else None)
+        assert drifblim.item == (None if taken else opponent_item)
+        assert drifblim.removed_item == ("stickybarb" if taken else None)
 
     HIT = "|-damage|p1a: Medicham|50/100"
 
