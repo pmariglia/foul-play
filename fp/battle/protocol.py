@@ -2394,19 +2394,7 @@ def upkeep(battle, _: Upkeep):
             )
         )
 
-    # If a pkmn has less than maxhp during upkeep,
-    # we do not want to guess leftovers/blacksludge anymore when it is time to guess an item
-    # leftovers and blacksludge will reveal themselves at the end of the turn if they exist
     opp_pkmn = battle.opponent.active
-    if opp_pkmn.hp < opp_pkmn.max_hp:
-        logger.info(
-            "{} has less than maxhp during upkeep, no longer guessing leftovers or blacksludge".format(
-                opp_pkmn.name
-            )
-        )
-        opp_pkmn.impossible_items.add(constants.LEFTOVERS)
-        opp_pkmn.impossible_items.add(constants.BLACK_SLUDGE)
-
     if opp_pkmn.status is None:
         opp_pkmn.impossible_items.add("flameorb")
         opp_pkmn.impossible_items.add("toxicorb")
@@ -2572,10 +2560,65 @@ def rule_out_life_orb(pkmn: Pokemon):
     pkmn.impossible_items.add(constants.LIFE_ORB)
 
 
+# end-of-turn damage that happens after leftovers would have healed
+DAMAGE_AFTER_LEFTOVERS = {
+    "leechseed",
+    "psn",
+    "tox",
+    "brn",
+    "nightmare",
+    "curse",
+    "saltcure",
+    "baddreams",
+}
+# leftovers does nothing while a pokemon has one of these
+LEFTOVERS_BLOCKING_VOLATILES = {"healblock", "embargo"}
+
+
+def _explains_unseen_leftovers(battle: Battle, msg: Message) -> bool:
+    """
+    Whether this message, which was not applied yet, means that the opponent's leftovers would not
+    have shown up this turn even though it may end the turn with less than its max hp
+    """
+    pkmn = battle.opponent.active
+    if isinstance(msg, Damage) and battle.is_opponent_side(msg.pokemon.side):
+        # there was nothing to heal yet when it was the leftovers' turn
+        return pkmn.hp == pkmn.max_hp and (
+            constants.PARTIALLY_TRAPPED in msg.kwargs
+            or (
+                msg.kwargs.from_ is not None
+                and msg.kwargs.from_.id in DAMAGE_AFTER_LEFTOVERS
+            )
+        )
+    if isinstance(msg, End) and battle.is_opponent_side(msg.pokemon.side):
+        # these end after the leftovers were already blocked
+        return msg.effect.id in LEFTOVERS_BLOCKING_VOLATILES
+    if isinstance(msg, Upkeep):
+        return any(v in pkmn.volatile_statuses for v in LEFTOVERS_BLOCKING_VOLATILES)
+    return False
+
+
+def rule_out_leftovers(pkmn: Pokemon):
+    """
+    To be called at the end of a turn where leftovers and black sludge would have revealed themselves
+    if the pokemon was missing hp
+    """
+    if pkmn.hp < pkmn.max_hp:
+        logger.info(
+            "{} has less than maxhp during upkeep, no longer guessing leftovers or blacksludge".format(
+                pkmn.name
+            )
+        )
+        pkmn.impossible_items.add(constants.LEFTOVERS)
+        pkmn.impossible_items.add(constants.BLACK_SLUDGE)
+
+
 def process_battle_updates(battle: Battle):
     messages = parse_lines(battle.msg_list)
     check_speed_ranges(battle, messages)
+    unseen_leftovers_explained = False
     for i, msg in enumerate(messages):
+        unseen_leftovers_explained |= _explains_unseen_leftovers(battle, msg)
         apply_message(battle, msg)
 
         if isinstance(msg, Move) and battle.is_opponent_side(msg.user.side):
@@ -2598,6 +2641,11 @@ def process_battle_updates(battle: Battle):
             and battle.is_opponent_side(msg.pokemon.side)
         ):
             check_heavydutyboots(battle, messages[i + 1 :])
+
+        elif isinstance(msg, Upkeep):
+            if not unseen_leftovers_explained:
+                rule_out_leftovers(battle.opponent.active)
+            unseen_leftovers_explained = False
 
     battle.msg_list.clear()
 

@@ -5814,12 +5814,6 @@ class TestUpkeep:
 
         assert self.battle.user.future_sight == (0, "pokemon_name")
 
-    def test_adds_leftovers_blacksludge_to_impossible_items_at_end_of_turn(self):
-        self.battle.opponent.active.hp = 50
-        upkeep(self.battle, Upkeep())
-        assert constants.LEFTOVERS in self.battle.opponent.active.impossible_items
-        assert constants.BLACK_SLUDGE in self.battle.opponent.active.impossible_items
-
     def test_adds_flameorb_toxicorb_if_status_is_none_at_end_of_turn(self):
         self.battle.opponent.active.status = None
         upkeep(self.battle, Upkeep())
@@ -10023,3 +10017,75 @@ class TestRuleOutLifeOrb:
             "|move|p2a: {}|Tackle|p1a: Pikachu".format(name.title()),
             "|-damage|p1a: Pikachu|200/211",
         )
+
+
+class TestRuleOutLeftovers:
+    """Leftovers heals at the end of the turn, so not seeing it with missing hp rules it out"""
+
+    @pytest.fixture(autouse=True)
+    def _setup(self):
+        self.battle = Battle(None)
+        self.battle.generation = "gen9"
+        self.battle.mode = StandardBattleMode()
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.battle.user.active = Pokemon("pikachu", 100)
+        self.battle.opponent.active = Pokemon("caterpie", 100)
+
+    def leftovers_is_ruled_out(self, *messages):
+        self.battle.msg_list = [*messages, "|upkeep"]
+        process_battle_updates(self.battle)
+        impossible_items = self.battle.opponent.active.impossible_items
+        assert (constants.LEFTOVERS in impossible_items) == (
+            constants.BLACK_SLUDGE in impossible_items
+        )
+        return constants.LEFTOVERS in impossible_items
+
+    def test_ruled_out_with_missing_hp(self):
+        self.battle.opponent.active.hp -= 50
+        assert self.leftovers_is_ruled_out()
+
+    def test_not_ruled_out_at_full_hp(self):
+        assert not self.leftovers_is_ruled_out()
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "[from] psn",
+            "[from] brn",
+            "[from] Leech Seed|[of] p1a: Pikachu",
+            "[from] Curse",
+            "[from] Salt Cure",
+            "[from] move: Whirlpool|[partiallytrapped]",
+            "[from] ability: Bad Dreams|[of] p1a: Pikachu",
+        ],
+    )
+    def test_damage_that_happens_after_leftovers(self, source):
+        damage = "|-damage|p2a: Caterpie|{}/100|" + source
+        # it was at full hp when leftovers would have healed
+        assert not self.leftovers_is_ruled_out(damage.format(94))
+        # it was missing hp a turn later
+        assert self.leftovers_is_ruled_out(damage.format(88))
+
+    @pytest.mark.parametrize(
+        "source", ["", "|[from] Sandstorm", "|[from] Stealth Rock"]
+    )
+    def test_ruled_out_after_damage_that_happens_before_leftovers(self, source):
+        assert self.leftovers_is_ruled_out(
+            "|-damage|p2a: Caterpie|94/100" + source,
+            "|-damage|p2a: Caterpie|88/100 psn|[from] psn",
+        )
+
+    def test_damage_to_the_bot_does_not_matter(self):
+        self.battle.opponent.active.hp -= 50
+        assert self.leftovers_is_ruled_out(
+            "|-damage|p1a: Pikachu|198/211 psn|[from] psn"
+        )
+
+    @pytest.mark.parametrize("effect", ["move: Heal Block", "Embargo"])
+    def test_not_ruled_out_while_it_is_blocked(self, effect):
+        self.battle.opponent.active.hp -= 50
+        assert not self.leftovers_is_ruled_out("|-start|p2a: Caterpie|" + effect)
+        # it was still blocked on the turn that it ends
+        assert not self.leftovers_is_ruled_out("|-end|p2a: Caterpie|" + effect)
+        assert self.leftovers_is_ruled_out()
