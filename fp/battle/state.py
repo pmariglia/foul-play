@@ -372,6 +372,9 @@ class Battler:
             zoroark.terastallized = True
             zoroark.tera_type = disguise.tera_type
 
+        if disguise.used_unknown_z_move and not before.used_unknown_z_move:
+            zoroark.used_unknown_z_move = True
+
         disguise.restore_before_switch_in()
 
         self.reserve = [p for p in self.reserve if p is not zoroark]
@@ -754,6 +757,9 @@ class Pokemon:
         self.unknown_forme = False
 
         self.moves_used_since_switch_in = set()
+        # a z-move was used without revealing which move it came from, so one of the moves has less pp
+        # than is known
+        self.used_unknown_z_move = False
         # the opposing moves that lost an extra pp to this pokemon's pressure since it switched in,
         # one entry for each pp
         self.pressured_moves = []

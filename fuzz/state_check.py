@@ -300,7 +300,12 @@ def _compare_moves(
         )
     if not pp_known:
         return
+    # one move lost the pp of a z-move that did not reveal it, and another one to pressure
+    unattributed = pkmn.used_unknown_z_move
     for name in sorted(moves.keys() & ps_moves.keys()):
+        if unattributed and moves[name] - ps_moves[name] in (1, 2):
+            unattributed = False
+            continue
         if moves[name] != ps_moves[name]:
             yield Mismatch(
                 "{} pp".format(who),

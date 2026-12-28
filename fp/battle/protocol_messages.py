@@ -272,6 +272,11 @@ class Mega(Message):
 
 
 @dataclass(frozen=True, slots=True)
+class UltraBurst(Message):
+    pokemon: PokemonIdent
+
+
+@dataclass(frozen=True, slots=True)
 class Terastallize(Message):
     pokemon: PokemonIdent
     tera_type: str
@@ -629,6 +634,10 @@ def _parse_mega(args, kwargs, raw, _):
     )
 
 
+def _parse_ultra_burst(args, kwargs, raw, _):
+    return UltraBurst(PokemonIdent.parse(args[0]), kwargs=kwargs, raw=raw)
+
+
 def _parse_cant(args, kwargs, raw, _):
     return Cant(
         PokemonIdent.parse(args[0]),
@@ -705,6 +714,7 @@ PARSERS = {
     "-ability": _parse_ability,
     "-transform": _parse_transform,
     "-mega": _parse_mega,
+    "-burst": _parse_ultra_burst,
     "-terastallize": _parse_pokemon_and_string(Terastallize),
     "-zpower": _parse_pokemon_only(ZPower),
     "-clearnegativeboost": _parse_pokemon_only(ClearNegativeBoost),

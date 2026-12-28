@@ -27,6 +27,7 @@ from fp.battle.protocol_messages import (
     Heal,
     Message,
     Mega,
+    UltraBurst,
     Miss,
     Move,
     Replace,
@@ -96,8 +97,8 @@ def _turn_order_is_unreliable(battle, messages: list[Message]) -> bool:
     return any(
         # if either side switched, there is nothing to compare
         _is_switch(msg)
-        # the speed that decided the order may be from before or after mega-evolving
-        or isinstance(msg, Mega)
+        # the speed that decided the order may be from before or after changing forme
+        or isinstance(msg, (Mega, UltraBurst))
         # a pokemon that could not move or hit itself in confusion
         # may have chosen a priority move
         or isinstance(msg, Cant)

@@ -109,6 +109,8 @@ WEATHER_ABILITIES_REVEALED_ON_SWITCH_IN = {
     "snowwarning",
 }
 
+PP_RESTORED_BY_BERRY = {"leppaberry": 10, "mysteryberry": 5}
+
 SIDE_CONDITION_DEFAULT_DURATION = {
     constants.REFLECT: 5,
     constants.LIGHT_SCREEN: 5,
@@ -964,7 +966,11 @@ def move(battle, msg: Move):
             )
         return
 
-    elif kwargs.from_ is not None and not kwargs.is_from(constants.LOCKED_MOVE):
+    # `[from] Pursuit` is a pursuit that hits a pokemon as it switches out: the pokemon chose it
+    elif kwargs.from_ is not None and kwargs.from_.id not in (
+        constants.LOCKED_MOVE,
+        "pursuit",
+    ):
         if kwargs.from_.kind == EffectKind.ABILITY:
             ability = kwargs.from_.id
             logger.info("Setting {}'s ability to: {}".format(pkmn.name, ability))
@@ -1032,6 +1038,7 @@ def move(battle, msg: Move):
                 pkmn.name, move_name
             )
         )
+        pkmn.used_unknown_z_move = True
     elif move_object is None:
         move_object = pkmn.add_move(move_name)
     else:
@@ -1243,6 +1250,25 @@ def activate(battle, msg: Activate):
         # both sides switched in, and the opposing pokemon changed the field after `switch_or_drag`
         # ruled the item out
         pkmn.impossible_items.discard("boosterenergy")
+
+    # |-activate|p2a: Pawmot|item: Leppa Berry|Revival Blessing|[consumed]
+    if effect.id in PP_RESTORED_BY_BERRY and msg.args:
+        restored_move = pkmn.get_move(normalize_name(msg.args[0]))
+        if restored_move is not None:
+            restored_pp = PP_RESTORED_BY_BERRY[effect.id]
+            if pkmn.ability == "ripen":
+                restored_pp *= 2
+            restored_move.current_pp = min(
+                restored_move.current_pp + restored_pp, restored_move.max_pp
+            )
+            logger.info(
+                "{}'s {} has {} pp after eating {}".format(
+                    pkmn.name,
+                    restored_move.name,
+                    restored_move.current_pp,
+                    effect.id,
+                )
+            )
 
     # |-activate|p1a: Aggron|trapped
     if effect.id == constants.TRAPPED and (

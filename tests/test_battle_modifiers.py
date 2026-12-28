@@ -11069,6 +11069,85 @@ class TestMovesOfUndetectedZoroark:
         assert [*known, "roost"] == self.moves_after("Roost", known=known)
 
 
+class TestPpAndUltraBurst:
+    @pytest.fixture(autouse=True)
+    def _setup(self):
+        self.battle = Battle(None)
+        self.battle.generation = "gen7"
+        self.battle.mode = StandardBattleMode()
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.battle.user.active = Pokemon("pikachu", 100)
+        self.battle.user.last_selected_move = LastUsedMove("pikachu", "tackle", 0)
+        self.battle.opponent.active = Pokemon("bisharp", 100)
+
+    def process(self, *messages):
+        self.battle.msg_list = list(messages)
+        process_battle_updates(self.battle)
+
+    def pp_used(self, name):
+        move = self.battle.opponent.active.get_move(name)
+        return move.max_pp - move.current_pp
+
+    @pytest.mark.parametrize("ability, used", [("static", 1), ("pressure", 2)])
+    def test_pursuit_on_a_pokemon_switching_out(self, ability, used):
+        self.battle.user.active.ability = ability
+        self.process(
+            "|-activate|p1a: Pikachu|move: Pursuit",
+            "|move|p2a: Bisharp|Pursuit|p1a: Pikachu|[from] Pursuit",
+            "|-damage|p1a: Pikachu|50/100",
+        )
+        assert used == self.pp_used("pursuit")
+        assert "pursuit" == self.battle.opponent.last_used_move.move
+
+    @pytest.mark.parametrize("source", ["move: Copycat", "ability: Magic Bounce"])
+    def test_moves_that_were_not_chosen_are_still_ignored(self, source):
+        self.process("|move|p2a: Bisharp|Toxic|p1a: Pikachu|[from] " + source)
+        assert self.battle.opponent.active.get_move("toxic") is None
+
+    @pytest.mark.parametrize(
+        "ability, berry, move, pp, expected",
+        [
+            (None, "Leppa Berry", "Revival Blessing", 0, 1),
+            (None, "Leppa Berry", "Tackle", 0, 10),
+            (None, "Leppa Berry", "Tackle", 50, 56),
+            ("ripen", "Leppa Berry", "Tackle", 0, 20),
+            (None, "Mystery Berry", "Tackle", 0, 5),
+        ],
+    )
+    def test_berry_restores_pp(self, ability, berry, move, pp, expected):
+        pkmn = self.battle.opponent.active
+        pkmn.ability = ability
+        move_object = pkmn.add_move(normalize_name(move))
+        move_object.current_pp = pp
+        self.process(
+            "|-enditem|p2a: Bisharp|{}|[eat]".format(berry),
+            "|-activate|p2a: Bisharp|item: {}|{}|[consumed]".format(berry, move),
+        )
+        assert expected == move_object.current_pp
+
+    def test_unknown_z_move_is_remembered(self):
+        self.process("|move|p2a: Bisharp|Tackle|p1a: Pikachu")
+        assert not self.battle.opponent.active.used_unknown_z_move
+        self.process(
+            "|-zpower|p2a: Bisharp",
+            "|move|p2a: Bisharp|Black Hole Eclipse|p1a: Pikachu|[zeffect]",
+        )
+        assert self.battle.opponent.active.used_unknown_z_move
+
+    @pytest.mark.parametrize("bursts", [True, False])
+    def test_ultra_burst_turn_says_nothing_about_speed(self, bursts):
+        self.battle.user.active.stats[constants.SPEED] = 200
+        burst = ["|-burst|p1a: Pikachu|Necrozma|Ultranecrozium Z"] if bursts else []
+        self.process(
+            *burst,
+            "|move|p1a: Pikachu|Tackle|p2a: Bisharp",
+            "|move|p2a: Bisharp|Tackle|p1a: Pikachu",
+        )
+        expected = float("inf") if bursts else 200
+        assert expected == self.battle.opponent.active.speed_range.max
+
+
 class TestTrapped:
     MEAN_LOOK = [
         "|move|p1a: Umbreon|Mean Look|p2a: Garchomp",

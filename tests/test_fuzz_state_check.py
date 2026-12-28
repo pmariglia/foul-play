@@ -401,3 +401,20 @@ def test_only_a_spent_z_crystal_can_be_missing(
 def test_protect_during_the_turn_is_not_a_mismatch(battle, ps):
     ps["sides"]["p2"]["volatiles"]["protect"] = {"duration": 1}
     assert keys(battle, ps) == set()
+
+
+@pytest.mark.parametrize(
+    "used_unknown_z_move, pp_used, mismatch",
+    [(False, (1, 0), True), (True, (1, 0), False), (True, (2, 0), False)]
+    # only one move can have been the base of the z-move
+    + [(True, (3, 0), True), (True, (1, 1), True), (True, (-1, 0), True)],
+)
+def test_pp_of_a_z_move_with_an_unknown_base(
+    battle, ps, used_unknown_z_move, pp_used, mismatch
+):
+    opponent = battle.opponent.active
+    opponent.used_unknown_z_move = used_unknown_z_move
+    ps_moves = {m["id"]: m for m in ps["sides"]["p2"]["pokemon"][0]["moves"]}
+    for name, used in zip(("tackle", "toxic"), pp_used):
+        ps_moves[name]["pp"] = opponent.add_move(name).current_pp - used
+    assert mismatch == ("opponent pp" in keys(battle, ps))
