@@ -40,6 +40,8 @@ IGNORED_PS_VOLATILES = {
     # attack into them anymore at that point
     *constants.PROTECT_VOLATILE_STATUSES,
     *("beakblast", "counter", "focuspunch", "gem", "mirrorcoat", "pursuit"),
+    # ends with the turn as well, and is not shown until it stops the pokemon from moving
+    "flinch",
     # gen7 bookkeeping for a poison type's toxic, which cannot miss
     "toxic",
     # gen2 bookkeeping for the damage of poison, compared as the toxic count

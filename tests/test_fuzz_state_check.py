@@ -569,3 +569,10 @@ def test_pp_that_may_have_been_lost_to_unannounced_pressure(
     battle.opponent.active.maybe_pressured_moves.append(move)
     move.current_pp += off_by
     assert is_mismatch == ("user pp" in keys(battle, ps))
+
+
+def test_flinch_is_not_public(battle, ps):
+    # e.g. the pokemon that flinched leaves with its eject button
+    for side in ("p1", "p2"):
+        ps["sides"][side]["volatiles"]["flinch"] = {"duration": 1}
+    assert keys(battle, ps) == set()
