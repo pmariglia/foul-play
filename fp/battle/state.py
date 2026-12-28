@@ -69,6 +69,13 @@ boost_multiplier_lookup = {
     5: 7 / 2,
     6: 8 / 2,
 }
+LOWERED_STAT_PERCENTAGES = {-6: 25, -5: 28, -4: 33, -3: 40, -2: 50, -1: 66}
+
+
+def boost_multiplier(boost: int) -> float:
+    if boost < 0 and current_generation_mechanics().lowered_stats_are_percentages:
+        return LOWERED_STAT_PERCENTAGES[boost] / 100
+    return boost_multiplier_lookup[boost]
 
 
 class Battle:
@@ -84,6 +91,10 @@ class Battle:
         self.trick_room = False
         self.trick_room_turns_remaining = 0
         self.gravity = False
+        # held items have no effect
+        self.magic_room = False
+        # defense and special defense are swapped
+        self.wonder_room = False
         self.team_preview = False
 
         self.turn = False
@@ -211,6 +222,8 @@ class Battle:
 
         if "choicescarf" == battler.active.item:
             modifier *= 1.5
+        elif battler.active.item in constants.SPEED_HALVING_ITEMS:
+            modifier /= 2
 
         if any(
             vs in battler.active.volatile_statuses
@@ -783,6 +796,8 @@ class Pokemon:
         self.before_temporary_forme = None
         # the pokemon's own moves, kept while it is transformed
         self.moves_before_transform = None
+        # (name of the copied move, the mimic move) while mimic has copied a move
+        self.mimic_replaced_by = None
         self.original_ability = None
         self.fainted = False
         self.reviving = False
@@ -901,6 +916,13 @@ class Pokemon:
             min=int(self.speed_range.min / 1.5), max=self.speed_range.max
         )
 
+    def forget_speed_range(self):
+        """
+        To be called when it turns out to have, or to have had, an item that made it move later.
+        In trick room that made it look faster than it is
+        """
+        self.speed_range = StatRange(min=0, max=float("inf"))
+
     def remember_before_switch_in(self):
         self.before_switch_in = None
         self.before_switch_in = deepcopy(self)
@@ -915,20 +937,14 @@ class Pokemon:
 
     def calculate_boosted_stats(self):
         return {
-            constants.ATTACK: boost_multiplier_lookup[self.boosts[constants.ATTACK]]
-            * self.stats[constants.ATTACK],
-            constants.DEFENSE: boost_multiplier_lookup[self.boosts[constants.DEFENSE]]
-            * self.stats[constants.DEFENSE],
-            constants.SPECIAL_ATTACK: boost_multiplier_lookup[
-                self.boosts[constants.SPECIAL_ATTACK]
-            ]
-            * self.stats[constants.SPECIAL_ATTACK],
-            constants.SPECIAL_DEFENSE: boost_multiplier_lookup[
-                self.boosts[constants.SPECIAL_DEFENSE]
-            ]
-            * self.stats[constants.SPECIAL_DEFENSE],
-            constants.SPEED: boost_multiplier_lookup[self.boosts[constants.SPEED]]
-            * self.stats[constants.SPEED],
+            stat: boost_multiplier(self.boosts[stat]) * self.stats[stat]
+            for stat in (
+                constants.ATTACK,
+                constants.DEFENSE,
+                constants.SPECIAL_ATTACK,
+                constants.SPECIAL_DEFENSE,
+                constants.SPEED,
+            )
         }
 
     @classmethod
@@ -971,6 +987,25 @@ class Pokemon:
         except KeyError:
             logger.warning("{} is not a known move".format(move_name))
             return None
+
+    def mimic_move(self, move_name: str, pp: int | None):
+        """The copied move takes the place of mimic until the pokemon switches out"""
+        mimic = self.get_move("mimic")
+        if mimic is None or move_name not in all_move_json:
+            return
+        copied = Move(move_name)
+        base_pp = all_move_json[move_name][constants.PP]
+        copied.current_pp = base_pp if pp is None else min(pp, base_pp)
+        self.mimic_replaced_by = (copied.name, mimic)
+        self.moves = [copied if m is mimic else m for m in self.moves]
+
+    def restore_mimic(self):
+        if self.mimic_replaced_by is None:
+            return
+        copied_name, mimic = self.mimic_replaced_by
+        copied = self.get_move(copied_name)
+        self.moves = [mimic if m is copied else m for m in self.moves]
+        self.mimic_replaced_by = None
 
     def used_since_switch_in(self) -> list["Move"]:
         used = [self.get_move(name) for name in self.moves_used_since_switch_in]
@@ -1019,7 +1054,10 @@ class Pokemon:
                 constants.HIDDEN_POWER
             ):
                 return m
-            elif m.name.startswith("return") and move_name.startswith("return"):
+            elif any(
+                m.name.startswith(n) and move_name.startswith(n)
+                for n in ("return", "frustration")
+            ):
                 return m
         return None
 
@@ -1042,6 +1080,9 @@ class Pokemon:
 class Move:
     def __init__(self, name):
         name = normalize_name(name)
+        # requests have its base power in the name, e.g. frustration102
+        if name.startswith("frustration"):
+            name = "frustration"
         if (
             constants.HIDDEN_POWER != name
             and constants.HIDDEN_POWER in name
@@ -1066,7 +1107,8 @@ class Move:
 
     def set_copied_pp(self):
         """The pp of a move that was copied by transform"""
-        self.current_pp = min(5, self.max_pp)
+        self.max_pp = min(5, self.max_pp)
+        self.current_pp = self.max_pp
 
     def __eq__(self, other):
         return self.name == other.name

@@ -58,6 +58,23 @@ class TestApplyMods:
         assert ["normal"] == pokedex["clefable"][constants.TYPES]
 
     @pytest.mark.parametrize(
+        "move, priority_by_gen",
+        [
+            ("protect", {2: 2, 3: 3, 4: 3, 5: 4, 9: 4}),
+            ("endure", {2: 2, 3: 4, 4: 4, 9: 4}),
+            ("extremespeed", {2: 1, 4: 1, 5: 2, 9: 2}),
+            ("fakeout", {3: 1, 4: 1, 5: 3, 9: 3}),
+            ("roar", {2: -1, 3: -6, 9: -6}),
+        ],
+    )
+    def test_priority_changes_between_generations(self, move, priority_by_gen):
+        for gen, priority in priority_by_gen.items():
+            all_move_json.clear()
+            all_move_json.update(copy.deepcopy(self.saved_moves))
+            apply_mods(FormatSpec.from_format_string("gen{}ou".format(gen)))
+            assert priority == all_move_json[move][constants.PRIORITY]
+
+    @pytest.mark.parametrize(
         "move, pp_by_gen",
         [
             ("swordsdance", {3: 30, 4: 30, 5: 30, 6: 20, 9: 20}),

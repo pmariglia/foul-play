@@ -73,6 +73,22 @@ STAT_ABBREVIATION_LOOKUPS = {
 }
 
 HIDDEN_POWER = "hiddenpower"
+MAGIC_ROOM = "magicroom"
+WONDER_ROOM = "wonderroom"
+
+SPEED_HALVING_ITEMS = {
+    "ironball",
+    "machobrace",
+    "poweranklet",
+    "powerband",
+    "powerbelt",
+    "powerbracer",
+    "powerlens",
+    "powerweight",
+}
+# the holder moves last among the pokemon that use a move of the same priority
+MOVE_LAST_ITEMS = {"laggingtail", "fullincense"}
+SLOWING_ITEMS = SPEED_HALVING_ITEMS | MOVE_LAST_ITEMS
 
 
 class MoveCategory(StrEnum):
@@ -212,6 +228,15 @@ class Status(StrEnum):
 TOXIC_COUNT = "toxic_count"
 NON_VOLATILE_STATUSES = set(Status)
 
+IMMUNE_TO_BURN_ABILITIES = {
+    "comatose",
+    "leafguard",
+    "purifyingsalt",
+    "shieldsdown",
+    "thermalexchange",
+    "waterbubble",
+    "waterveil",
+}
 IMMUNE_TO_POISON_ABILITIES = {"immunity", "pastelveil", "comatose", "purifyingsalt"}
 
 # damaging moves where PS sends '-immune' for reasons other than type immunity

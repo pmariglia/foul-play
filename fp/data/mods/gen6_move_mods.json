@@ -42,5 +42,8 @@
   },
   "tackle": {
     "basePower": 50
+  },
+  "allyswitch": {
+    "priority": 1
   }
 }

@@ -388,12 +388,12 @@ class TestSwitchOrDrag:
     def test_adds_impossible_items_when_switching_in(self):
         split_msg = ["", "switch", "p2a: caterpie", "Caterpie, L100, M", "100/100"]
 
-        for item in ITEMS_REVEALED_ON_SWITCH_IN:
+        for item in set(ITEMS_REVEALED_ON_SWITCH_IN) - {"boosterenergy"}:
             assert item not in self.battle.opponent.active.impossible_items
 
         switch_or_drag(self.battle, parse_as(protocol_messages.Switch, split_msg))
 
-        for item in ITEMS_REVEALED_ON_SWITCH_IN:
+        for item in set(ITEMS_REVEALED_ON_SWITCH_IN) - {"boosterenergy"}:
             assert item in self.battle.opponent.active.impossible_items
 
     def test_cramorantgulping_reverts_to_cramorant_in_switchout(self):
@@ -10871,7 +10871,8 @@ class TestBoosterEnergy:
             ("greattusk", None, constants.Weather.SUN, False),
             ("greattusk", None, constants.Weather.RAIN, True),
             ("greattusk", constants.Terrain.ELECTRIC, None, True),
-            ("caterpie", constants.Terrain.ELECTRIC, constants.Weather.SUN, True),
+            # shows nothing when it holds one
+            ("caterpie", None, None, False),
         ],
     )
     def test_not_ruled_out_when_the_field_activates_the_ability(
@@ -11902,6 +11903,337 @@ class TestReplacedAbilitiesTruantAndOlderGenerations:
         self.battle.opponent.reserve = [Pokemon(species.lower(), 100)]
         self.process("|switch|p2a: {0}|{0}|100/100".format(species))
         assert self.battle.opponent.active.ability == ability
+
+
+class TestRemainingFuzzerFindings:
+    @pytest.fixture(autouse=True)
+    def _setup(self, monkeypatch):
+        self.monkeypatch = monkeypatch
+        self.battle = Battle(None)
+        self.battle.mode = StandardBattleMode()
+        self.battle.turn = 5
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.battle.user.active = Pokemon("dusclops", 100)
+        self.battle.user.active.ability = None
+        self.battle.user.reserve = [Pokemon("weedle", 100)]
+        self.battle.opponent.active = Pokemon("venusaur", 100)
+        self.battle.opponent.active.ability = "overgrow"
+        self.battle.opponent.reserve = [Pokemon("slaking", 100)]
+        self.battle.user.last_selected_move = LastUsedMove("dusclops", "tackle", 0)
+        self.set_generation("gen5")
+
+    def set_generation(self, generation):
+        self.battle.generation = generation
+        self.monkeypatch.setattr(
+            FoulPlayConfig, "pokemon_format", generation + "randombattle"
+        )
+
+    def process(self, *messages):
+        self.battle.msg_list = list(messages)
+        process_battle_updates(self.battle)
+
+    @pytest.mark.parametrize("name", ["frustration", "frustration1", "frustration102"])
+    def test_frustration_from_request(self, name):
+        pkmn = self.battle.user.active
+        assert pkmn.add_move(name).name == "frustration"
+        assert pkmn.get_move(name) is pkmn.moves[0]
+
+    @pytest.mark.parametrize("pp, left", [(20, 16), (3, 0)])
+    def test_spite(self, pp, left):
+        tackle = self.battle.opponent.active.add_move("tackle")
+        tackle.current_pp = pp
+        self.process("|-activate|p2a: Venusaur|move: Spite|Tackle|4")
+        assert tackle.current_pp == left
+
+    def test_spite_on_unknown_move(self):
+        self.process("|-activate|p2a: Venusaur|move: Spite|Tackle|4")
+        assert self.battle.opponent.active.moves == []
+
+    @pytest.mark.parametrize("source, pp", [("Lunar Dance", 56), ("Healing Wish", 3)])
+    def test_lunar_dance_restores_pp(self, source, pp):
+        tackle = self.battle.opponent.active.add_move("tackle")
+        tackle.current_pp = 3
+        self.process("|-heal|p2a: Venusaur|100/100|[from] move: {}".format(source))
+        assert tackle.current_pp == pp
+
+    def test_shell_bell_belongs_to_the_healed_pokemon(self):
+        self.battle.user.active.item = "leftovers"
+        self.process(
+            "|-heal|p2a: Venusaur|90/100|[from] item: Shell Bell|[of] p1a: Dusclops"
+        )
+        assert self.battle.opponent.active.item == "shellbell"
+        assert self.battle.user.active.item == "leftovers"
+
+    def test_rocky_helmet_belongs_to_the_other_pokemon(self):
+        self.process(
+            "|-damage|p1a: Dusclops|200/284|[from] item: Rocky Helmet|[of] p2a: Venusaur"
+        )
+        assert self.battle.opponent.active.item == "rockyhelmet"
+
+    @pytest.mark.parametrize("move", ["Future Sight", "Doom Desire"])
+    def test_future_moves(self, move):
+        self.process("|-start|p2a: Venusaur|{}".format(move))
+        assert self.battle.opponent.future_sight == (3, "venusaur")
+        assert self.battle.opponent.active.volatile_statuses == []
+        self.process("|-end|p1a: Dusclops|move: {}".format(move))
+        assert self.battle.user.active.volatile_statuses == []
+
+    @pytest.mark.parametrize("generation, turns", [("gen4", 3), ("gen5", 4)])
+    def test_tailwind_duration(self, generation, turns):
+        self.set_generation(generation)
+        self.process("|-sidestart|p2: Opponent|move: Tailwind")
+        assert self.battle.opponent.side_conditions[constants.TAILWIND] == turns
+
+    @pytest.mark.parametrize(
+        "message, item",
+        [
+            ("|move|p2a: Venusaur|Natural Gift|p1a: Dusclops", None),
+            ("|move|p2a: Venusaur|Natural Gift|p1a: Dusclops|[miss]", None),
+            (
+                "|move|p2a: Venusaur|Natural Gift||[still]",
+                constants.UNKNOWN_ITEM,
+            ),
+            ("|move|p2a: Venusaur|Tackle|p1a: Dusclops", constants.UNKNOWN_ITEM),
+        ],
+    )
+    def test_natural_gift_uses_up_the_berry(self, message, item):
+        self.process(message)
+        assert self.battle.opponent.active.item == item
+
+    def test_natural_gift_with_known_berry(self):
+        self.battle.opponent.active.item = "lumberry"
+        self.process("|move|p2a: Venusaur|Natural Gift|p1a: Dusclops")
+        assert self.battle.opponent.active.item is None
+        assert self.battle.opponent.active.removed_item == "lumberry"
+
+    def test_stockpile_has_one_volatile(self):
+        pkmn = self.battle.opponent.active
+        self.process("|-start|p2a: Venusaur|stockpile1")
+        self.process("|-start|p2a: Venusaur|stockpile2")
+        assert pkmn.volatile_statuses == ["stockpile2"]
+        self.process("|-end|p2a: Venusaur|Stockpile")
+        assert pkmn.volatile_statuses == []
+
+    @pytest.mark.parametrize(
+        "generation, message, pp",
+        [
+            ("gen2", "|-activate|p2a: Venusaur|move: Mimic|Spikes", 5),
+            ("gen4", "|-activate|p2a: Venusaur|move: Mimic|Spikes", 5),
+            ("gen5", "|-start|p2a: Venusaur|Mimic|Spikes", 20),
+        ],
+    )
+    def test_mimic(self, generation, message, pp):
+        self.set_generation(generation)
+        venusaur = self.battle.opponent.active
+        tackle = venusaur.add_move("tackle")
+        mimic = venusaur.add_move("mimic")
+        self.process(message)
+        assert [m.name for m in venusaur.moves] == ["tackle", "spikes"]
+        assert venusaur.get_move("spikes").current_pp == pp
+        assert venusaur.volatile_statuses == []
+
+        tackle.current_pp = 9
+        # first seen while mimic is replaced
+        self.process("|move|p2a: Venusaur|Growl|p1a: Dusclops")
+        self.process("|switch|p2a: Slaking|Slaking, M|100/100")
+        assert [m.name for m in venusaur.moves] == ["tackle", "mimic", "growl"]
+        assert venusaur.get_move("mimic") is mimic
+        assert venusaur.get_move("tackle").current_pp == 9
+
+    @pytest.mark.parametrize(
+        "generation, boost, speed",
+        [("gen2", -1, 66), ("gen3", -1, 200 / 3), ("gen2", 1, 150)],
+    )
+    def test_boosted_speed(self, generation, boost, speed):
+        self.set_generation(generation)
+        pkmn = self.battle.user.active
+        pkmn.stats[constants.SPEED] = 100
+        pkmn.boosts[constants.SPEED] = boost
+        assert pkmn.calculate_boosted_stats()[constants.SPEED] == pytest.approx(speed)
+
+    def went_first_against(self, user_speed):
+        self.battle.user.active.stats[constants.SPEED] = user_speed
+        self.process(
+            "|move|p1a: Dusclops|Tackle|p2a: Venusaur",
+            "|-damage|p2a: Venusaur|90/100",
+            "|move|p2a: Venusaur|Tackle|p1a: Dusclops",
+            "|-damage|p1a: Dusclops|270/284",
+        )
+
+    @pytest.mark.parametrize(
+        "item, max_speed",
+        [
+            (constants.UNKNOWN_ITEM, 200),
+            ("laggingtail", float("inf")),
+            ("ironball", 401),
+        ],
+    )
+    def test_max_speed_with_slowing_item(self, item, max_speed):
+        self.battle.opponent.active.item = item
+        self.went_first_against(200)
+        assert self.battle.opponent.active.speed_range.max == pytest.approx(
+            max_speed, abs=1
+        )
+
+    def test_forgets_speed_range_when_slowing_item_is_revealed(self):
+        self.went_first_against(200)
+        assert self.battle.opponent.active.speed_range.max == 200
+        self.process("|-enditem|p2a: Venusaur|Iron Ball|[from] move: Knock Off")
+        assert self.battle.opponent.active.speed_range.max == float("inf")
+
+    @pytest.mark.parametrize(
+        "hp, ability", [(72, None), (71, None), (100, "regenerator")]
+    )
+    def test_regenerator_after_pain_split(self, hp, ability):
+        reuniclus = Pokemon("reuniclus", 88)
+        self.battle.opponent.active = reuniclus
+        self.process(
+            "|-sethp|p2a: Reuniclus|72/100|[from] move: Pain Split|[silent]",
+            "|switch|p2a: Slaking|Slaking, M|100/100",
+        )
+        self.process("|switch|p2a: Reuniclus|Reuniclus, L88, F|{}/100".format(hp))
+        assert self.battle.opponent.active is reuniclus
+        assert reuniclus.ability == ability
+
+    def test_weather_rock_is_not_given_to_an_older_weather_source(self):
+        self.battle.opponent.active = Pokemon("politoed", 100)
+        self.process(
+            "|-weather|RainDance|[from] ability: Drizzle|[of] p2a: Politoed",
+        )
+        self.process("|-weather|SunnyDay")
+        for _ in range(6):
+            self.process("|-weather|SunnyDay|[upkeep]")
+        assert self.battle.opponent.active.item == constants.UNKNOWN_ITEM
+
+    def test_mimic_that_copied_hidden_power(self):
+        pkmn = self.battle.user.active
+        mimic = pkmn.add_move("mimic")
+        self.process("|-start|p1a: Dusclops|Mimic|Hidden Power")
+        # the request knows its type
+        pkmn.moves = [Move("hiddenpowerdark")]
+        pkmn.restore_mimic()
+        assert pkmn.moves == [mimic]
+
+    def test_transformed_pokemon_says_nothing_about_speed(self):
+        self.battle.user.active.volatile_statuses.append(constants.TRANSFORM)
+        self.went_first_against(200)
+        assert self.battle.opponent.active.speed_range == (0, float("inf"))
+
+    def test_leppa_berry_on_a_copied_move(self):
+        venusaur = self.battle.opponent.active
+        venusaur.volatile_statuses.append(constants.TRANSFORM)
+        venusaur.add_move("tackle").current_pp = 0
+        self.process(
+            "|-activate|p2a: Venusaur|item: Leppa Berry|Tackle|[consumed]",
+        )
+        assert venusaur.moves[0].current_pp == 5
+
+    def test_baton_pass_keeps_volatiles_and_their_durations(self):
+        venusaur = self.battle.opponent.active
+        venusaur.volatile_statuses = ["aquaring", "confusion", "perish2", "encore"]
+        venusaur.volatile_status_durations["confusion"] = 2
+        venusaur.volatile_status_durations["encore"] = 1
+        self.process(
+            "|move|p2a: Venusaur|Baton Pass|p2a: Venusaur",
+            "|switch|p2a: Slaking|Slaking, M|100/100|[from] Baton Pass",
+        )
+        slaking = self.battle.opponent.active
+        assert slaking.name == "slaking"
+        assert set(slaking.volatile_statuses) == {"aquaring", "confusion", "perish2"}
+        assert slaking.volatile_status_durations["confusion"] == 2
+        assert slaking.volatile_status_durations["encore"] == 0
+        assert venusaur.volatile_statuses == []
+
+    @pytest.mark.parametrize(
+        "item, ruled_out", [("Red Card", False), ("Air Balloon", True)]
+    )
+    def test_red_card_hides_life_orb(self, item, ruled_out):
+        venusaur = self.battle.opponent.active
+        self.process(
+            "|move|p2a: Venusaur|Tackle|p1a: Dusclops",
+            "|-damage|p1a: Dusclops|270/284",
+            "|-enditem|p1a: Dusclops|{}|[of] p2a: Venusaur".format(item),
+            "|drag|p2a: Slaking|Slaking, M|100/100",
+        )
+        assert ruled_out == (constants.LIFE_ORB in venusaur.impossible_items)
+
+    @pytest.mark.parametrize(
+        "name, ability, orbs",
+        [
+            ("slaking", "truant", {"flameorb", "toxicorb"}),
+            ("bronzong", "levitate", {"flameorb"}),
+            ("charmander", "blaze", {"toxicorb"}),
+            ("snorlax", "immunity", {"flameorb"}),
+            ("snorlax", None, {"flameorb"}),
+        ],
+    )
+    def test_orbs_do_nothing_to_immune_pokemon(self, name, ability, orbs):
+        self.battle.opponent.active = Pokemon(name, 100)
+        self.battle.opponent.active.ability = ability
+        self.process("|upkeep", "|turn|6")
+        impossible = self.battle.opponent.active.impossible_items
+        assert orbs == impossible & {"flameorb", "toxicorb"}
+
+    def test_iron_ball_halves_speed(self):
+        self.battle.user.active.stats[constants.SPEED] = 100
+        self.battle.user.active.item = "ironball"
+        assert self.battle.get_effective_speed(self.battle.user) == 50
+
+    @pytest.mark.parametrize("room", ["Magic Room", "Wonder Room"])
+    def test_rooms(self, room):
+        name = room.lower().replace(" ", "_")
+        self.battle.field = constants.Terrain.GRASSY
+        self.process("|-fieldstart|move: {}|[of] p1a: Dusclops".format(room))
+        assert getattr(self.battle, name)
+        self.process("|-fieldend|move: {}".format(room))
+        assert not getattr(self.battle, name)
+        assert self.battle.field == constants.Terrain.GRASSY
+
+    @pytest.mark.parametrize("magic_room", [True, False])
+    def test_unseen_items_during_magic_room(self, magic_room):
+        self.battle.magic_room = magic_room
+        self.battle.opponent.active.hp -= 50
+        self.process(
+            "|move|p2a: Venusaur|Tackle|p1a: Dusclops",
+            "|-damage|p1a: Dusclops|270/284",
+            "|-status|p2a: Venusaur|brn",
+            "|upkeep",
+        )
+        for item in ("lifeorb", "normalgem", "lumberry", "leftovers"):
+            ruled_out = item in self.battle.opponent.active.impossible_items
+            assert ruled_out == (not magic_room), item
+
+    def test_leftovers_on_the_turn_that_magic_room_ends(self):
+        self.battle.magic_room = True
+        self.battle.opponent.active.hp -= 50
+        self.process("|-fieldend|move: Magic Room", "|upkeep")
+        assert "leftovers" not in self.battle.opponent.active.impossible_items
+
+    @pytest.mark.parametrize(
+        "ability, ruled_out", [("klutz", False), (None, False), ("limber", True)]
+    )
+    def test_klutz_hides_flame_orb(self, ability, ruled_out):
+        self.battle.opponent.active = Pokemon("lopunny", 100)
+        self.battle.opponent.active.ability = ability
+        self.process("|move|p2a: Lopunny|Splash|p2a: Lopunny", "|upkeep", "|turn|6")
+        assert ruled_out == ("flameorb" in self.battle.opponent.active.impossible_items)
+
+    @pytest.mark.parametrize(
+        "terrain, safeguard, item",
+        [
+            (None, 0, "heavydutyboots"),
+            (constants.Terrain.MISTY, 0, constants.UNKNOWN_ITEM),
+            (None, 3, constants.UNKNOWN_ITEM),
+        ],
+    )
+    def test_boots_when_toxic_spikes_are_prevented(self, terrain, safeguard, item):
+        self.set_generation("gen9")
+        self.battle.field = terrain
+        self.battle.opponent.side_conditions[constants.TOXIC_SPIKES] = 1
+        self.battle.opponent.side_conditions[constants.SAFEGUARD] = safeguard
+        self.process("|switch|p2a: Slaking|Slaking, M|100/100")
+        assert self.battle.opponent.active.item == item
 
 
 class TestTrapped:

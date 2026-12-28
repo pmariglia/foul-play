@@ -71,8 +71,11 @@ def apply_gen_3_mods():
     _steel_resists_dark_and_ghost()
 
 
-# these are the same as gen3
-apply_gen_2_mods = apply_gen_3_mods
+def apply_gen_2_mods():
+    apply_gen_3_mods()
+    with open("{}/gen2_move_mods.json".format(PWD), "r") as f:
+        for move, modifications in json.load(f).items():
+            all_move_json[move].update(modifications)
 
 
 def apply_gen_1_mods():

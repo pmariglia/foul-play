@@ -219,5 +219,17 @@
   },
   "tailwind": {
     "pp": 30
+  },
+  "followme": {
+    "priority": 3
+  },
+  "ragepowder": {
+    "priority": 3
+  },
+  "magicroom": {
+    "priority": -7
+  },
+  "wonderroom": {
+    "priority": -7
   }
 }

@@ -137,6 +137,8 @@ Some things are not compared:
   not finished the turn yet.
 - an opponent's truant before it has loafed around once, and the pp that a move may have lost to gen3
   pressure before a request shows it. Neither is announced.
+- an opponent's speed range while it has an unrevealed item that makes it move later, e.g. iron ball
+- the perish count when a pokemon is replaced in the middle of a turn
 - volatiles that only one of the two uses for bookkeeping. They are listed with the reason at the
   top of `fuzz/state_check.py`; add to that list when a mismatch turns out to be harmless.
 - the exact stats of a transformed pokemon: they are the opponent's, which foul-play estimates. It is

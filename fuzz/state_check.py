@@ -47,12 +47,19 @@ IGNORED_PS_VOLATILES = {
     # they only matter to rollout, which poke-engine does not support
     "defensecurl",
     "rollout",
+    "furycutter",
+    "iceball",
+    # poke-engine does not have them either
+    "allyswitch",
+    "lockon",
+    "metronome",  # the item's count of consecutive uses
     "autotomize",  # gen5 bookkeeping for the pokemon's weight
 }
 
 # volatiles only foul-play has
 IGNORED_FP_VOLATILES = {
     "typechange",  # the types themselves are compared
+    "typeadd",  # PS keeps the added type apart. poke-engine does not support a third type
     "autotomize",  # poke-engine has no use for it
     # supreme overlord's counter, which PS keeps on the ability
     *("fallen{}".format(i) for i in range(1, 6)),
@@ -131,6 +138,8 @@ def expected_volatiles(ps_side: dict) -> set[str]:
             continue
         if name == "perishsong":
             name = "perish{}".format(state["duration"])
+        elif name == "stockpile":
+            name += str(state["layers"])
         elif name in ("protosynthesis", "quarkdrive"):
             name += state["bestStat"]
         volatiles.add(name)
@@ -180,7 +189,12 @@ def _compare_field(battle: Battle, ps: dict) -> Iterator[Mismatch]:
             battle.trick_room_turns_remaining,
             trick_room["duration"],
         )
-    yield from compare("gravity", battle.gravity, "gravity" in ps["pseudoWeather"])
+    for name, active in (
+        ("gravity", battle.gravity),
+        (constants.MAGIC_ROOM, battle.magic_room),
+        (constants.WONDER_ROOM, battle.wonder_room),
+    ):
+        yield from compare(name, active, name in ps["pseudoWeather"])
 
 
 def _compare_side(
@@ -277,6 +291,10 @@ def _compare_side(
     if who == "opponent" and active.ability is None and active.name != "slaking":
         # nothing shows that it will loaf around until it does so for the first time
         ps_volatiles.discard("truant")
+    if ps["requestState"] != "move":
+        # PS counts down at the end of the turn, which may not be over yet
+        volatiles = {v for v in volatiles if not v.startswith("perish")}
+        ps_volatiles = {v for v in ps_volatiles if not v.startswith("perish")}
     for name in sorted(volatiles ^ ps_volatiles):
         yield from compare(
             "volatile {}".format(name), name in volatiles, name in ps_volatiles
@@ -466,11 +484,17 @@ def _compare_opponent_pokemon(
     if pkmn.tera_type is not None and pkmn.tera_type != ps_pkmn["teraType"]:
         yield wrong("tera type", pkmn.tera_type, ps_pkmn["teraType"])
 
-    # the speed range deliberately ignores that the opponent may have a choice scarf
+    # the speed range deliberately ignores that the opponent may have a choice scarf, or an item that
+    # makes it move later
     if not ps_pkmn["transformed"]:
         speed = ps_pkmn["stats"]["spe"]
         scarfed = speed * 1.5 if ps_item == constants.CHOICE_SCARF else speed
-        if pkmn.speed_range.min > scarfed or pkmn.speed_range.max < speed:
+        slowed = (
+            ps_item in constants.SLOWING_ITEMS and pkmn.item == constants.UNKNOWN_ITEM
+        )
+        if not slowed and (
+            pkmn.speed_range.min > scarfed or pkmn.speed_range.max < speed
+        ):
             yield wrong("speed range", tuple(pkmn.speed_range), speed)
 
 

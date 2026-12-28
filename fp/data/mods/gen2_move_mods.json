@@ -1,0 +1,26 @@
+{
+  "counter": {
+    "priority": -1
+  },
+  "detect": {
+    "priority": 2
+  },
+  "endure": {
+    "priority": 2
+  },
+  "extremespeed": {
+    "priority": 1
+  },
+  "mirrorcoat": {
+    "priority": -1
+  },
+  "protect": {
+    "priority": 2
+  },
+  "roar": {
+    "priority": -1
+  },
+  "whirlwind": {
+    "priority": -1
+  }
+}

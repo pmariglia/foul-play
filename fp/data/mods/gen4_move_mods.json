@@ -129,5 +129,17 @@
   },
   "outrage": {
     "pp": 15
+  },
+  "detect": {
+    "priority": 3
+  },
+  "protect": {
+    "priority": 3
+  },
+  "extremespeed": {
+    "priority": 1
+  },
+  "fakeout": {
+    "priority": 1
   }
 }

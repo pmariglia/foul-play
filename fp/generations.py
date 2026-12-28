@@ -86,6 +86,14 @@ class GenerationMechanics:
     # from gen5 on a transformed pokemon's hidden power keeps the type of the pokemon itself
     transform_copies_hidden_power_type: bool = False
 
+    # gen1/gen2 round what is left of a stat after it was lowered, e.g. to 66% instead of 2/3
+    lowered_stats_are_percentages: bool = False
+
+    tailwind_duration: int = 4
+
+    # gen1-4 a move copied by mimic only has 5 pp
+    mimic_copies_5_pp: bool = False
+
     # gen1/gen2 a badly poisoned pokemon is only poisoned after switching out
     toxic_becomes_poison_on_switch_out: bool = False
 
@@ -157,6 +165,8 @@ GEN4 = replace(
     GEN5,
     truant_alternates_end_of_turn=True,
     transform_copies_hidden_power_type=True,
+    tailwind_duration=3,
+    mimic_copies_5_pp=True,
     has_team_preview=False,
     rest_turns_reset_on_switch=False,
     taunt_duration_increments_end_of_turn=True,
@@ -177,6 +187,7 @@ GEN3 = replace(
 GEN2 = replace(
     GEN3,
     toxic_becomes_poison_on_switch_out=True,
+    lowered_stats_are_percentages=True,
     max_pp=_gen_1_2_max_pp,
     toxic_count_increments_end_of_turn=False,
     locked_move_is_marked=False,

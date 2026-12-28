@@ -198,6 +198,49 @@ class TestOpponent:
         ps["sides"]["p2"]["pokemon"][0]["item"] = "choicescarf"
         assert keys(battle, ps) == set()
 
+    @pytest.mark.parametrize(
+        "item, known_item, mismatch",
+        [
+            ("ironball", constants.UNKNOWN_ITEM, False),
+            ("laggingtail", constants.UNKNOWN_ITEM, False),
+            ("ironball", "ironball", True),
+            ("leftovers", constants.UNKNOWN_ITEM, True),
+        ],
+    )
+    def test_max_speed_with_unknown_slowing_item(
+        self, battle, ps, item, known_item, mismatch
+    ):
+        active = battle.opponent.active
+        active.speed_range = type(active.speed_range)(min=0, max=150)
+        active.item = known_item
+        ps["sides"]["p2"]["pokemon"][0]["item"] = item
+        assert ("opponent speed range" in keys(battle, ps)) == mismatch
+
+
+def test_rooms(battle, ps):
+    ps["pseudoWeather"] = {"magicroom": {"duration": 3}}
+    assert keys(battle, ps) == {"field magicroom"}
+    battle.magic_room = True
+    assert keys(battle, ps) == set()
+
+
+def test_stockpile_layers(battle, ps):
+    ps["sides"]["p2"]["volatiles"]["stockpile"] = {"layers": 2}
+    battle.opponent.active.volatile_statuses.append("stockpile2")
+    assert keys(battle, ps) == set()
+    battle.opponent.active.volatile_statuses.append("stockpile1")
+    assert keys(battle, ps) == {"opponent volatile stockpile1"}
+
+
+@pytest.mark.parametrize("request_state, mismatch", [("move", True), ("switch", False)])
+def test_perish_count_is_only_compared_between_turns(
+    battle, ps, request_state, mismatch
+):
+    ps["requestState"] = request_state
+    ps["sides"]["p2"]["volatiles"]["perishsong"] = {"duration": 2}
+    battle.opponent.active.volatile_statuses.append("perish3")
+    assert any("perish" in k for k in keys(battle, ps)) == mismatch
+
 
 class TestIllusion:
     @pytest.fixture

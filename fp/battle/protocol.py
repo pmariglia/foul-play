@@ -84,13 +84,13 @@ from fp.battle.inference import update_dataset_possibilities
 from fp.battle.inference import check_heavydutyboots
 from fp.battle.inference import could_have_ability
 from fp.battle.inference import could_ever_have_ability
+from fp.battle.inference import item_may_be_suppressed
 
 
 logger = logging.getLogger(__name__)
 
 ITEMS_REVEALED_ON_SWITCH_IN = [
-    # boosterenergy technically only revealed if pkmn has quarkdrive/protosynthesis
-    # but if they don't have that it doesn't matter
+    # only if the pokemon has quarkdrive or protosynthesis
     "boosterenergy",
     "airballoon",
 ]
@@ -123,6 +123,10 @@ ABILITIES_THAT_PREVENT_EATING_BERRIES = (
 
 TERRAINS = set(constants.Terrain)
 
+# doom desire works like future sight and cannot be used together with it. poke-engine only has
+# future sight, which is close enough to expect the hit
+FUTURE_MOVES = {constants.FUTURE_SIGHT, "doomdesire"}
+
 PP_RESTORED_BY_BERRY = {"leppaberry": 10, "mysteryberry": 5}
 
 SIDE_CONDITION_DEFAULT_DURATION = {
@@ -135,12 +139,44 @@ SIDE_CONDITION_DEFAULT_DURATION = {
 }
 
 
+VOLATILES_PASSED_BY_BATON_PASS = {
+    constants.SUBSTITUTE,
+    constants.LEECH_SEED,
+    constants.GASTRO_ACID,
+    constants.CONFUSION,
+    constants.TAUNT,
+    constants.PARTIALLY_TRAPPED,
+    "aquaring",
+    "charge",
+    "curse",
+    "embargo",
+    "focusenergy",
+    "healblock",
+    "ingrain",
+    "laserfocus",
+    "magnetrise",
+    "perish4",
+    "perish3",
+    "perish2",
+    "perish1",
+    "telekinesis",
+}
+
+
+def remove_stockpile(pkmn):
+    pkmn.volatile_statuses = [
+        vs for vs in pkmn.volatile_statuses if not vs.startswith("stockpile")
+    ]
+
+
 def remove_volatile(pkmn, volatile):
     pkmn.volatile_statuses = [vs for vs in pkmn.volatile_statuses if vs != volatile]
 
 
-def rule_out_lum_berry(pkmn, other_pkmn):
+def rule_out_lum_berry(battle, pkmn, other_pkmn):
     """To be called when the pokemon would have eaten its lum berry by now"""
+    if item_may_be_suppressed(battle, pkmn):
+        return
     if other_pkmn is not None and any(
         could_have_ability(other_pkmn, a) for a in ABILITIES_THAT_PREVENT_EATING_BERRIES
     ):
@@ -344,6 +380,7 @@ def switch_or_drag(battle, msg: Switch):
     kwargs = msg.kwargs
     baton_passed_boosts = None
     switch_keep_volatiles = []
+    kept_durations = {}
     if side.active is not None:
         # the ability it has right now counts, not the one it gets back by leaving:
         # e.g. regenerator can be traced, or replaced by mummy
@@ -387,6 +424,8 @@ def switch_or_drag(battle, msg: Switch):
             side.active.moves_before_transform = None
             side.active.types = pokedex[side.active.name][constants.TYPES]
 
+        side.active.restore_mimic()
+
         if (
             side.active.original_ability is not None
             and side.active.ability != side.active.original_ability
@@ -406,15 +445,16 @@ def switch_or_drag(battle, msg: Switch):
             )
             baton_passed_boosts = deepcopy(side.active.boosts)
 
-            if constants.SUBSTITUTE in side.active.volatile_statuses:
-                logger.info("Baton passing, preserving substitute")
-                switch_keep_volatiles.append(constants.SUBSTITUTE)
-            if constants.LEECH_SEED in side.active.volatile_statuses:
-                logger.info("Baton passing, preserving leechseed")
-                switch_keep_volatiles.append(constants.LEECH_SEED)
-            if constants.GASTRO_ACID in side.active.volatile_statuses:
-                logger.info("Baton passing, preserving gastroacid")
-                switch_keep_volatiles.append(constants.GASTRO_ACID)
+            switch_keep_volatiles = [
+                v
+                for v in side.active.volatile_statuses
+                if v in VOLATILES_PASSED_BY_BATON_PASS
+            ]
+            kept_durations = {
+                v: side.active.volatile_status_durations[v]
+                for v in switch_keep_volatiles
+                if side.active.volatile_status_durations[v] > 0
+            }
             if (
                 battle.gen.baton_pass_passes_trapped
                 and constants.TRAPPED in side.active.volatile_statuses
@@ -574,7 +614,8 @@ def switch_or_drag(battle, msg: Switch):
 
         new_hp_percentage = condition.fraction
         if (
-            pkmn.hp != new_hp_percentage * pkmn.max_hp
+            # more than rounding can explain
+            new_hp_percentage * pkmn.max_hp - pkmn.hp > 1
             and "regenerator"
             in [
                 normalize_name(a)
@@ -704,7 +745,14 @@ def switch_or_drag(battle, msg: Switch):
             pkmn.impossible_abilities.add(ability)
 
     for item in ITEMS_REVEALED_ON_SWITCH_IN:
-        if item == "boosterenergy" and _booster_energy_is_not_needed(battle, pkmn):
+        if item_may_be_suppressed(battle, pkmn):
+            break
+        if item == "boosterenergy" and (
+            _booster_energy_is_not_needed(battle, pkmn)
+            or not any(
+                could_have_ability(pkmn, a) for a in ("quarkdrive", "protosynthesis")
+            )
+        ):
             continue
         if item not in pkmn.impossible_items:
             logger.info(
@@ -722,6 +770,7 @@ def switch_or_drag(battle, msg: Switch):
     for volatile in switch_keep_volatiles:
         logger.info("Keeping volatile on switch: {}".format(volatile))
         side.active.volatile_statuses.append(volatile)
+    side.active.volatile_status_durations.update(kept_durations)
 
 
 def sethp(battle, msg: SetHp):
@@ -729,7 +778,7 @@ def sethp(battle, msg: SetHp):
     condition = msg.condition
     if battle.is_opponent_side(msg.pokemon.side):
         pkmn = battle.opponent.active
-        pkmn.hp = int(pkmn.max_hp * condition.fraction)
+        pkmn.hp = pkmn.max_hp * condition.fraction
     else:
         pkmn = battle.user.active
         pkmn.hp = condition.hp
@@ -802,9 +851,12 @@ def _heal_or_damage(battle, msg: Heal | Damage):
         and kwargs.of is not None
         and kwargs.of.side == other_side.name
     ):
+        # |-damage|p2a: Weedle|50/100|[from] item: Rocky Helmet|[of] p1a: Ferrothorn
+        # |-heal|p2a: Heatran|90/100|[from] item: Shell Bell|[of] p1a: Slowbro
+        holder = pkmn if isinstance(msg, Heal) else other_side.active
         item = kwargs.from_.id
-        logger.info("Setting {}'s item to: {}".format(other_side.active.name, item))
-        other_side.active.item = item
+        logger.info("Setting {}'s item to: {}".format(holder.name, item))
+        holder.item = item
 
     if kwargs.is_from("healingwish"):
         logger.info(
@@ -818,6 +870,11 @@ def _heal_or_damage(battle, msg: Heal | Damage):
     if kwargs.is_from("healingwish") or kwargs.is_from("lunardance"):
         logger.info("Curing {}'s status".format(pkmn.name))
         pkmn.status = None
+    if kwargs.is_from("lunardance"):
+        logger.info("Restoring the pp of {}'s moves".format(pkmn.name))
+        for mv in pkmn.moves:
+            mv.current_pp = mv.max_pp
+        pkmn.used_unknown_z_move = False
 
     # set the ability for the other side (the side not taking damage, '-damage' only)
     if (
@@ -1324,6 +1381,19 @@ def move(battle, msg: Move):
             turn=battle.turn,
         )
 
+    # the berry is used up without a message, unless it fails
+    if (
+        move_name == "naturalgift"
+        and "still" not in kwargs
+        and "zeffect" not in kwargs
+        and side.active.item is not None
+    ):
+        if side.active.item == constants.UNKNOWN_ITEM:
+            logger.info("{} used up its berry".format(pkmn.name))
+            side.active.item = None
+        else:
+            _remove_active_item(side, side.active.item)
+
     # there is nothing special in the protocol for "wish" - it must be extracted here
     if move_name == constants.WISH and "still" not in kwargs:
         logger.info(
@@ -1397,7 +1467,7 @@ def status(battle, msg: Status):
     side.toxic_orb_activated_this_turn = kwargs.is_from("toxicorb", EffectKind.ITEM)
 
     if status_name is not None and not battle.gen.berries_wait_for_forced_switches:
-        rule_out_lum_berry(pkmn, other_side.active)
+        rule_out_lum_berry(battle, pkmn, other_side.active)
 
     # |-status|p1a: Caterpie|brn|[from] ability: Flame Body|[of] p2a: Caterpie
     if (
@@ -1456,6 +1526,23 @@ def activate(battle, msg: Activate):
                     effect.id,
                 )
             )
+
+    # |-activate|p2a: Great Tusk|move: Spite|Knock Off|4
+    if effect.id in ("spite", "eeriespell") and len(msg.args) >= 2:
+        spited_move = pkmn.get_move(normalize_name(msg.args[0]))
+        if spited_move is not None:
+            spited_move.current_pp = max(0, spited_move.current_pp - int(msg.args[1]))
+            logger.info(
+                "{}'s {} has {} pp left after {}".format(
+                    pkmn.name, spited_move.name, spited_move.current_pp, effect.id
+                )
+            )
+
+    # gen1-4: |-activate|p2a: Wobbuffet|move: Mimic|Spikes
+    if effect.id == "mimic" and msg.args:
+        pkmn.mimic_move(
+            normalize_name(msg.args[0]), 5 if battle.gen.mimic_copies_5_pp else None
+        )
 
     # |-activate|p1a: Aggron|trapped
     if effect.id == constants.TRAPPED and (
@@ -1572,9 +1659,19 @@ def start_volatile_status(battle, msg: Start):
 
     # for some reason futuresight is sent with the `-start` message
     # `-start` is typically reserved for volatile statuses
-    if volatile_status == constants.FUTURE_SIGHT:
+    if volatile_status in FUTURE_MOVES:
         side.future_sight = (3, pkmn.name)
         return
+
+    # gen5+: |-start|p2a: Clefable|Mimic|Spikes
+    if volatile_status == "mimic":
+        if msg.args:
+            pkmn.mimic_move(normalize_name(msg.args[0]), None)
+        return
+
+    # |-start|p1a: Pelipper|stockpile2
+    if volatile_status.startswith("stockpile"):
+        remove_stockpile(pkmn)
 
     # gen7+ PS shows the active pokemon's types at the end of every turn. For the bot's own
     # disguised zoroark those are the types of the pokemon it is disguised as, not its own
@@ -1639,7 +1736,7 @@ def start_volatile_status(battle, msg: Start):
 
     if volatile_status == constants.CONFUSION:
         if not battle.gen.berries_wait_for_forced_switches:
-            rule_out_lum_berry(pkmn, battle.other_side(side).active)
+            rule_out_lum_berry(battle, pkmn, battle.other_side(side).active)
         # gen2: |-start|p1a: Snorlax|confusion|[silent]
         if "fatigue" in kwargs or (
             not battle.gen.locked_move_is_marked
@@ -1706,7 +1803,11 @@ def end_volatile_status(battle, msg: End):
         # |-end|p1a: Zoroark|Illusion
         # illusion is never started as a volatile, this avoids a warning
         logger.info("Illusion ended for {}".format(pkmn.name))
-    elif volatile_status == constants.FUTURE_SIGHT:
+    elif volatile_status == "stockpile":
+        # |-end|p1a: Pelipper|Stockpile
+        logger.info("Stockpile ended for {}".format(pkmn.name))
+        remove_stockpile(pkmn)
+    elif volatile_status in FUTURE_MOVES:
         # |-start|p2a: Slowking|move: Future Sight
         # |-end|p1a: Grumpig|move: Future Sight
         # futuresight is tracked as a side's counter decremented in `upkeep`, not a volatile.
@@ -1834,6 +1935,10 @@ def weather(battle, msg: Weather):
             else:
                 other_pkmn.impossible_abilities.discard(kwargs.from_.id)
 
+    elif "upkeep" not in kwargs:
+        # started by a move, which does not say whose it was
+        battle.weather_source = None
+
     if "upkeep" in kwargs and battle.weather_turns_remaining > 0:
         battle.weather_turns_remaining -= 1
     elif "upkeep" in kwargs:
@@ -1930,6 +2035,13 @@ def weather(battle, msg: Weather):
         side.active.ability = ability
 
 
+def _set_room(battle, field_name, active: bool):
+    if field_name == constants.MAGIC_ROOM:
+        battle.magic_room = active
+    elif field_name == constants.WONDER_ROOM:
+        battle.wonder_room = active
+
+
 def fieldstart(battle, msg: FieldStart):
     """Set the battle's field condition"""
     field_name = msg.effect.id
@@ -1944,7 +2056,8 @@ def fieldstart(battle, msg: FieldStart):
         battle.gravity = True
     elif field_name not in TERRAINS:
         # e.g. magic room and wonder room. They can be active at the same time as a terrain
-        logger.info("Ignoring the start of {}".format(field_name))
+        logger.info("{} started".format(field_name))
+        _set_room(battle, field_name, True)
     else:
         logger.info("Setting the field to {}".format(field_name))
         battle.field = field_name
@@ -1964,7 +2077,8 @@ def fieldend(battle, msg: FieldEnd):
         logger.info("Removing gravity")
         battle.gravity = False
     elif field_name not in TERRAINS:
-        logger.info("Ignoring the end of {}".format(field_name))
+        logger.info("{} ended".format(field_name))
+        _set_room(battle, field_name, False)
     else:
         logger.info("Setting the field to None")
         battle.field = None
@@ -1986,6 +2100,8 @@ def sidestart(battle, msg: SideStart):
 
     if condition in SIDE_CONDITION_DEFAULT_DURATION:
         increment_amount = SIDE_CONDITION_DEFAULT_DURATION[condition]
+        if condition == constants.TAILWIND:
+            increment_amount = battle.gen.tailwind_duration
         if (
             condition in ["reflect", "lightscreen", "auroraveil"]
             and side.active.item == "lightclay"
@@ -2087,6 +2203,11 @@ def set_item(battle, msg: Item):
             turn=side.last_used_move.turn,
         )
 
+    if item in constants.SLOWING_ITEMS:
+        side.active.forget_speed_range()
+        if from_item_swapping_move:
+            other_side.active.forget_speed_range()
+
     logger.info("Setting {}'s item to {}".format(side.active.name, item))
     side.active.item = item
 
@@ -2128,6 +2249,8 @@ def _remove_active_item(side, item):
 
     if item == "choicescarf":
         side.active.on_choice_scarf_lost()
+    elif item in constants.SLOWING_ITEMS:
+        side.active.forget_speed_range()
 
     if side.active.removed_item is None:
         logger.info("Setting {}'s removed item to {}".format(side.active.name, item))
@@ -2830,9 +2953,24 @@ def upkeep(battle, _: Upkeep):
 
     opp_pkmn = battle.opponent.active
     # misty terrain prevents the status
-    if opp_pkmn.status is None and battle.field != constants.Terrain.MISTY:
-        opp_pkmn.impossible_items.add("flameorb")
-        opp_pkmn.impossible_items.add("toxicorb")
+    if (
+        opp_pkmn.status is None
+        and battle.field != constants.Terrain.MISTY
+        and not item_may_be_suppressed(battle, opp_pkmn)
+    ):
+        # it does nothing if the pokemon is immune to the status
+        for orb, immune_types, immune_abilities in (
+            ("flameorb", ("fire",), constants.IMMUNE_TO_BURN_ABILITIES),
+            (
+                "toxicorb",
+                ("poison", "steel"),
+                {"leafguard", "shieldsdown", *constants.IMMUNE_TO_POISON_ABILITIES},
+            ),
+        ):
+            if not any(opp_pkmn.has_type(t) for t in immune_types) and not any(
+                could_have_ability(opp_pkmn, a) for a in immune_abilities
+            ):
+                opp_pkmn.impossible_items.add(orb)
 
 
 def mega(battle, msg: Mega):
@@ -2900,7 +3038,7 @@ def turn(battle, msg: Turn):
                 side.active.status is not None
                 or constants.CONFUSION in side.active.volatile_statuses
             ):
-                rule_out_lum_berry(side.active, battle.other_side(side).active)
+                rule_out_lum_berry(battle, side.active, battle.other_side(side).active)
 
     logger.info("")
     logger.info("Turn: {}".format(battle.turn))
@@ -3005,6 +3143,16 @@ def apply_message(battle: Battle, msg: Message):
     handler = MESSAGE_HANDLERS.get(type(msg))
     if handler is not None:
         handler(battle, msg)
+
+
+def _forced_out_by_red_card(messages: list[Message]) -> bool:
+    """Whether the move that these messages came after made its user leave, before life orb's recoil"""
+    for msg in messages:
+        if isinstance(msg, (Move, Switch, Upkeep)):
+            return False
+        if isinstance(msg, EndItem) and normalize_name(msg.item) == "redcard":
+            return True
+    return False
 
 
 def rule_out_life_orb(pkmn: Pokemon):
@@ -3197,8 +3345,12 @@ def _explains_unseen_leftovers(battle: Battle, msg: Message) -> bool:
     if isinstance(msg, End) and battle.is_opponent_side(msg.pokemon.side):
         # these end after the leftovers were already blocked
         return msg.effect.id in LEFTOVERS_BLOCKING_VOLATILES
+    if isinstance(msg, FieldEnd):
+        return msg.effect.id == constants.MAGIC_ROOM
     if isinstance(msg, Upkeep):
-        return any(v in pkmn.volatile_statuses for v in LEFTOVERS_BLOCKING_VOLATILES)
+        return item_may_be_suppressed(battle, pkmn) or any(
+            v in pkmn.volatile_statuses for v in LEFTOVERS_BLOCKING_VOLATILES
+        )
     return False
 
 
@@ -3233,10 +3385,13 @@ def process_battle_updates(battle: Battle):
                 check_opponent_hiddenpower(battle, messages[i + 1])
             check_choicescarf(battle, messages)
             restore_sets_proven_by_moves(battle)
-            rule_out_gem(battle.opponent.active, msg, messages[i + 1 :])
+            item_works = not item_may_be_suppressed(battle, battle.opponent.active)
+            if item_works:
+                rule_out_gem(battle.opponent.active, msg, messages[i + 1 :])
             damage_dealt = get_damage_dealt(battle, msg, messages[i + 1 :])
             if damage_dealt:
-                rule_out_life_orb(battle.opponent.active)
+                if item_works and not _forced_out_by_red_card(messages[i + 1 :]):
+                    rule_out_life_orb(battle.opponent.active)
                 update_dataset_possibilities(battle, damage_dealt, "damage_dealt")
                 move_sticky_barb(battle, battle.opponent, damage_dealt.move)
 

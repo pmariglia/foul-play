@@ -16,7 +16,7 @@ from fp.battle.helpers import (
     is_super_effective,
     is_neutral_effectiveness,
 )
-from fp.battle.state import boost_multiplier_lookup
+from fp.battle.state import boost_multiplier
 from fp.battle.protocol_types import EffectKind
 from fp.battle.protocol_messages import (
     Activate,
@@ -102,10 +102,16 @@ def _turn_order_is_unreliable(battle, messages: list[Message]) -> bool:
     if (
         neutralizing_gas_is_active(battle)
         or gastro_acid_is_active(battle)
-        or ditto_is_active(battle)
+        or transformed_pokemon_is_active(battle)
         or bots_weather_speed_is_uncertain(battle)
         # the boosts from before the turn are used, which are not the ones that decided the order
         or _speed_boost_before_first_move(messages)
+        # a choice scarf does nothing
+        or battle.magic_room
+        or any(
+            side.active is not None and side.active.item in constants.MOVE_LAST_ITEMS
+            for side in (battle.user, battle.opponent)
+        )
     ):
         return True
 
@@ -138,6 +144,15 @@ def could_have_ability(pokemon, ability: str) -> bool:
     if pokemon.ability is not None:
         return pokemon.ability == ability
     return could_ever_have_ability(pokemon, ability)
+
+
+def item_may_be_suppressed(battle, pokemon) -> bool:
+    """Whether the pokemon's item may do nothing, so that not seeing it does not mean anything"""
+    return (
+        battle.magic_room
+        or "embargo" in pokemon.volatile_statuses
+        or could_have_ability(pokemon, "klutz")
+    )
 
 
 def could_move_last_in_priority_bracket(pokemon, move_name) -> bool:
@@ -205,11 +220,17 @@ def bots_weather_speed_is_uncertain(battle):
     )
 
 
-def ditto_is_active(battle):
+def transformed_pokemon_is_active(battle):
+    # a transformed pokemon has the stats of the other side: the bot's are a guess when it
+    # transformed into the opponent.
     # ditto's speed is unreliable: quick powder doubles it before it transforms,
     # and transforming replaces its stats, so turn order says nothing useful about it
     return any(
-        side.active is not None and side.active.name == "ditto"
+        side.active is not None
+        and (
+            side.active.name == "ditto"
+            or constants.TRANSFORM in side.active.volatile_statuses
+        )
         for side in (battle.user, battle.opponent)
     )
 
@@ -380,8 +401,10 @@ def check_speed_ranges(battle, messages: list[Message]):
     bot_speed = battle.get_effective_speed(battle.user)
 
     opponent = battle.opponent.active
-    boost_multiplier = boost_multiplier_lookup[opponent.boosts[constants.SPEED]]
+    opponent_boost = boost_multiplier(opponent.boosts[constants.SPEED])
     modifier = 1
+    if opponent.item in constants.SPEED_HALVING_ITEMS:
+        modifier /= 2
     if any(
         v in opponent.volatile_statuses for v in ("protosynthesisspe", "quarkdrivespe")
     ):
@@ -391,14 +414,12 @@ def check_speed_ranges(battle, messages: list[Message]):
     if battle.opponent.side_conditions[constants.TAILWIND]:
         modifier *= 2
     paralyzed = opponent.status == constants.Status.PARALYZED
-    opponent_multiplier = boost_multiplier * modifier
+    opponent_multiplier = opponent_boost * modifier
     if paralyzed:
         opponent_multiplier /= battle.gen.paralysis_speed_divisor
 
     def effective_speed(speed):
-        return battle.apply_speed_modifiers(
-            speed * boost_multiplier, modifier, paralyzed
-        )
+        return battle.apply_speed_modifiers(speed * opponent_boost, modifier, paralyzed)
 
     # we want to swap which attribute gets updated in trickroom because the slower pokemon goes first
     if battle.trick_room:
@@ -808,6 +829,10 @@ def update_dataset_possibilities(
     if (
         battle.wait
         or not battle.gen.supports_reverse_damage_checking
+        # the engine does not have these
+        or battle.magic_room
+        or battle.wonder_room
+        or damage_dealt.move == "frustration"
         or battle.opponent.active is None
         or battle.opponent.active.hp <= 0
         or battle.opponent.active.name
@@ -959,6 +984,7 @@ def check_heavydutyboots(battle, messages: list[Message]):
 
     if (
         not battle.gen.heavy_duty_boots_exists
+        or item_may_be_suppressed(battle, side_to_check.active)
         or side_to_check.active.item != constants.UNKNOWN_ITEM
         or "magicguard"
         in [
@@ -1024,6 +1050,9 @@ def check_heavydutyboots(battle, messages: list[Message]):
             side_to_check.active.impossible_items.add(constants.HEAVY_DUTY_BOOTS)
     elif (
         side_to_check.side_conditions[constants.TOXIC_SPIKES] > 0
+        # these prevent the poison
+        and battle.field != constants.Terrain.MISTY
+        and side_to_check.side_conditions[constants.SAFEGUARD] <= 0
         and side_to_check.active.status is None
         and not side_to_check.active.has_type("flying")
         and not side_to_check.active.has_type("poison")
