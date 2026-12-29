@@ -32,10 +32,15 @@ class TestGenerationMechanicsTable:
             )
             assert expected == mechanics.paralysis_speed_divisor, gen
 
-    def test_taunt_duration_increments_end_of_turn_in_gen3_and_gen4(self):
+    def test_taunt_and_encore_extended_after_moving_since_gen5(self):
         for gen, mechanics in GENERATIONS.items():
-            expected = gen in ["gen3", "gen4"]
-            assert expected == mechanics.taunt_duration_increments_end_of_turn, gen
+            expected = gen not in ["gen1", "gen2", "gen3", "gen4"]
+            assert expected == mechanics.taunt_and_encore_extended_after_moving, gen
+
+    def test_once_per_battle_abilities_in_gen9(self):
+        for gen, mechanics in GENERATIONS.items():
+            expected = gen in ["gen9", "gen9champions"]
+            assert expected == mechanics.has_once_per_battle_abilities, gen
 
     def test_ability_weather_is_permanent_in_gen3_through_gen5(self):
         for gen, mechanics in GENERATIONS.items():

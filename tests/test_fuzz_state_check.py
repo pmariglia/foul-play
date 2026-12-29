@@ -24,6 +24,7 @@ def ps_pokemon(species, **kwargs):
         "toxicStage": 0,
         "item": "leftovers",
         "ability": "pressure",
+        "abilityTriggered": False,
         "types": Pokemon(species, 80).types,
         "teraType": "fire",
         "terastallized": "",
@@ -362,7 +363,7 @@ class TestPublicState:
         assert keys(battle, ps) == set()
 
     def test_volatile(self, battle, ps, who, side):
-        ps["sides"][side]["volatiles"]["confusion"] = {}
+        ps["sides"][side]["volatiles"]["confusion"] = {"time": 3}
         assert keys(battle, ps) == {"{} volatile confusion".format(who)}
         getattr(battle, who).active.volatile_statuses.append("confusion")
         assert keys(battle, ps) == set()
@@ -575,4 +576,34 @@ def test_flinch_is_not_public(battle, ps):
     # e.g. the pokemon that flinched leaves with its eject button
     for side in ("p1", "p2"):
         ps["sides"][side]["volatiles"]["flinch"] = {"duration": 1}
+    assert keys(battle, ps) == set()
+
+
+@pytest.mark.parametrize(
+    "volatile, count, ps_volatile, mismatch",
+    [
+        (constants.TAUNT, 1, {"duration": 2}, False),
+        (constants.TAUNT, -1, {"duration": 4}, False),
+        (constants.ENCORE, 1, {"duration": 3}, True),
+        (constants.HEAL_BLOCK, 1, {"duration": 1}, False),
+        (constants.THROAT_CHOP, 2, {"duration": 1}, True),
+        (constants.SLOW_START, 5, {"counter": 5}, False),
+        (constants.CONFUSION, 1, {"time": 4}, False),
+        (constants.CONFUSION, 0, {"time": 1}, True),
+        (constants.PARTIALLY_TRAPPED, 4, {"duration": 5}, False),
+        (constants.PARTIALLY_TRAPPED, 4, {"duration": 3}, True),
+    ],
+)
+def test_volatile_durations(battle, ps, volatile, count, ps_volatile, mismatch):
+    battle.opponent.active.volatile_statuses = [volatile]
+    battle.opponent.active.volatile_status_durations[volatile] = count
+    ps["sides"]["p2"]["volatiles"] = {volatile: ps_volatile}
+    expected = {"opponent volatile {} turns".format(volatile)} if mismatch else set()
+    assert keys(battle, ps) == expected
+
+
+def test_ability_triggered(battle, ps):
+    battle.opponent.active.ability_triggered = True
+    assert keys(battle, ps) == {"opponent ability triggered"}
+    ps["sides"]["p2"]["pokemon"][0]["abilityTriggered"] = True
     assert keys(battle, ps) == set()

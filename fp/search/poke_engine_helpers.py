@@ -131,6 +131,7 @@ def pokemon_to_poke_engine_pkmn(pkmn: Pokemon):
         tera_type=pkmn.tera_type or "typeless",
         terastallized=pkmn.terastallized,
         mega_evolved=pkmn.is_mega,
+        ability_triggered=pkmn.ability_triggered,
     )
 
 
@@ -227,10 +228,15 @@ def battler_to_poke_engine_side(
         volatile_status_durations=PokeEngineVolatileStatusDurations(
             confusion=battler.active.volatile_status_durations[constants.CONFUSION],
             lockedmove=battler.active.volatile_status_durations[constants.LOCKED_MOVE],
-            encore=battler.active.volatile_status_durations["encore"],
+            encore=battler.active.volatile_status_durations[constants.ENCORE],
             slowstart=battler.active.volatile_status_durations[constants.SLOW_START],
             taunt=battler.active.volatile_status_durations[constants.TAUNT],
             yawn=battler.active.volatile_status_durations[constants.YAWN],
+            healblock=battler.active.volatile_status_durations[constants.HEAL_BLOCK],
+            throatchop=battler.active.volatile_status_durations[constants.THROAT_CHOP],
+            partiallytrapped=battler.active.volatile_status_durations[
+                constants.PARTIALLY_TRAPPED
+            ],
         ),
         substitute_health=substitute_health,
         attack_boost=battler.active.boosts[constants.ATTACK],

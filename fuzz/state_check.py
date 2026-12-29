@@ -172,6 +172,23 @@ def _protect_count(ps_side: dict, gen: int) -> int:
     return round(math.log(counter, 2 if gen <= 5 else 3))
 
 
+def _volatile_duration_is_possible(name: str, count: int, state: dict) -> bool:
+    """Whether what foul-play counted for a volatile fits what PS has left of it"""
+    if name in (constants.TAUNT, constants.ENCORE):
+        return count == 3 - state["duration"]
+    if name in (constants.HEAL_BLOCK, constants.THROAT_CHOP):
+        return count == state["duration"]
+    if name == constants.SLOW_START:
+        return count == state["counter"]
+    if name == constants.CONFUSION:
+        # it lasts for 2-5 attempts to move, which is not shown
+        return 2 <= count + state["time"] <= 5
+    if name == constants.PARTIALLY_TRAPPED:
+        # it lasts for 5 or 6 turns, which is not shown
+        return state["duration"] - count in (0, 1)
+    return True
+
+
 def _compare_field(battle: Battle, ps: dict) -> Iterator[Mismatch]:
     def compare(name, foul_play, truth):
         if foul_play != truth:
@@ -304,6 +321,19 @@ def _compare_side(
             "volatile {}".format(name), name in volatiles, name in ps_volatiles
         )
 
+    # encore and taunt are counted differently before gen5, and grip claw is not taken into account
+    if ps["gen"] >= 5 and _active(ps["sides"][other_side])["item"] != "gripclaw":
+        for name in sorted(volatiles & ps_volatiles):
+            count = active.volatile_status_durations[name]
+            ps_volatile = ps_side["volatiles"].get(name, {})
+            if not _volatile_duration_is_possible(name, count, ps_volatile):
+                yield Mismatch(
+                    "{} volatile {} turns".format(who, name),
+                    active.name,
+                    count,
+                    ps_volatile,
+                )
+
 
 def _compare_public_pokemon(
     who: str, pkmn: Pokemon, ps_pkmn: dict
@@ -324,6 +354,9 @@ def _compare_public_pokemon(
         return
 
     yield from compare("status", pkmn.status, _none_if_empty(ps_pkmn["status"]))
+    yield from compare(
+        "ability triggered", pkmn.ability_triggered, ps_pkmn["abilityTriggered"]
+    )
     yield from compare(
         "terastallized", pkmn.terastallized, bool(ps_pkmn["terastallized"])
     )

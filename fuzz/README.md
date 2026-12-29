@@ -125,8 +125,9 @@ foul-play is a client, so its two sides are held to different standards:
   ruled out (`impossible_items`, `impossible_abilities`, `speed_range`) is a claim too.
 
 Boosts, volatiles, side conditions, weather and fields are public, so they have to be correct for
-both. Durations are only compared when they are always the same: trick room, tailwind, safeguard and
-mist.
+both. Durations are compared when they are always the same: trick room, tailwind, safeguard and mist.
+From gen5 on, so are those of volatiles like taunt, encore and heal block. For confusion and partial
+trapping, which last for a random number of turns, foul-play's count only has to be possible.
 
 Some things are not compared:
 

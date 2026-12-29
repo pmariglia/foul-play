@@ -207,6 +207,9 @@ TERASTALLIZE = "terastallize"
 TRANSFORM = "transform"
 YAWN = "yawn"
 PARTIALLY_TRAPPED = "partiallytrapped"
+HEAL_BLOCK = "healblock"
+THROAT_CHOP = "throatchop"
+ENCORE = "encore"
 
 PROTECT_VOLATILE_STATUSES = [PROTECT, BANEFUL_BUNKER, SPIKY_SHIELD, SILK_TRAP, ENDURE]
 # the names that `-activate` has when a move was blocked

@@ -86,6 +86,7 @@ from fp.battle.protocol import singleturn
 from fp.battle.protocol import transform
 from fp.battle.protocol import process_battle_updates
 from fp.battle.protocol import resolve_unrevealed_sticky_barb
+from fp.battle.protocol import turn
 from fp.battle.protocol import upkeep
 from fp.battle.protocol import inactive
 from fp.battle.protocol import sethp
@@ -2532,21 +2533,21 @@ class TestMove:
 
         assert [constants.LEECH_SEED] == self.battle.opponent.active.volatile_statuses
 
-    def test_increments_encore_duration_when_using_move_having_been_encored(self):
+    def test_gen4_increments_encore_duration_when_using_move_having_been_encored(self):
+        self.battle.generation = "gen4"
         self.battle.opponent.active.volatile_statuses = ["encore"]
         self.battle.opponent.active.volatile_status_durations["encore"] = 0
         split_msg = ["", "move", "p2a: Caterpie", "Tackle"]
         move(self.battle, parse_as(protocol_messages.Move, split_msg))
         assert 1 == self.battle.opponent.active.volatile_status_durations["encore"]
 
-    def test_increments_taunt_duration_when_using_move_having_been_taunted(self):
-        self.battle.opponent.active.volatile_statuses = [constants.TAUNT]
-        self.battle.opponent.active.volatile_status_durations[constants.TAUNT] = 0
+    @pytest.mark.parametrize("volatile", [constants.TAUNT, constants.ENCORE])
+    def test_does_not_increment_duration_when_using_move(self, volatile):
+        self.battle.opponent.active.volatile_statuses = [volatile]
+        self.battle.opponent.active.volatile_status_durations[volatile] = 0
         split_msg = ["", "move", "p2a: Caterpie", "Tackle"]
         move(self.battle, parse_as(protocol_messages.Move, split_msg))
-        assert (
-            1 == self.battle.opponent.active.volatile_status_durations[constants.TAUNT]
-        )
+        assert 0 == self.battle.opponent.active.volatile_status_durations[volatile]
 
     def test_removes_destinybond_if_it_exists_in_volatiles_when_using_destinybond(self):
         self.battle.opponent.active.volatile_statuses = ["destinybond"]
@@ -3740,7 +3741,7 @@ class TestStartVolatileStatus:
         start_volatile_status(self.battle, parse_as(protocol_messages.Start, split_msg))
 
         assert (
-            6
+            5
             == self.battle.opponent.active.volatile_status_durations[
                 constants.SLOW_START
             ]
@@ -5794,13 +5795,52 @@ class TestUpkeep:
             1 == self.battle.opponent.active.volatile_status_durations[constants.TAUNT]
         )
 
-    def test_gen5_does_not_increment_taunt_duration_end_of_turn(self):
+    @pytest.mark.parametrize("volatile", [constants.TAUNT, constants.ENCORE])
+    def test_gen5_increments_duration_end_of_turn(self, volatile):
         self.battle.generation = "gen5"
-        self.battle.opponent.active.volatile_statuses = [constants.TAUNT]
-        self.battle.opponent.active.volatile_status_durations[constants.TAUNT] = 0
+        self.battle.opponent.active.volatile_statuses = [volatile]
+        self.battle.opponent.active.volatile_status_durations[volatile] = 0
+        upkeep(self.battle, Upkeep())
+        assert 1 == self.battle.opponent.active.volatile_status_durations[volatile]
+
+    def test_gen4_does_not_increment_encore_duration_end_of_turn(self):
+        self.battle.generation = "gen4"
+        self.battle.opponent.active.volatile_statuses = [constants.ENCORE]
+        self.battle.opponent.active.volatile_status_durations[constants.ENCORE] = 1
         upkeep(self.battle, Upkeep())
         assert (
-            0 == self.battle.opponent.active.volatile_status_durations[constants.TAUNT]
+            1 == self.battle.opponent.active.volatile_status_durations[constants.ENCORE]
+        )
+
+    @pytest.mark.parametrize(
+        "volatile",
+        [constants.HEAL_BLOCK, constants.THROAT_CHOP, constants.PARTIALLY_TRAPPED],
+    )
+    def test_counts_down_volatile_end_of_turn(self, volatile):
+        active = self.battle.opponent.active
+        active.volatile_statuses = [volatile]
+        active.volatile_status_durations[volatile] = 2
+        upkeep(self.battle, Upkeep())
+        assert 1 == active.volatile_status_durations[volatile]
+        # it should have ended, so it has to be longer than expected
+        upkeep(self.battle, Upkeep())
+        assert 1 == active.volatile_status_durations[volatile]
+
+    def test_gen1_does_not_count_down_partiallytrapped(self):
+        self.battle.generation = "gen1"
+        active = self.battle.opponent.active
+        active.volatile_statuses = [constants.PARTIALLY_TRAPPED]
+        active.volatile_status_durations[constants.PARTIALLY_TRAPPED] = 3
+        upkeep(self.battle, Upkeep())
+        assert 3 == active.volatile_status_durations[constants.PARTIALLY_TRAPPED]
+
+    def test_slowstart_does_not_count_the_turn_it_switched_in(self):
+        self.battle.user.switched_in_this_turn = True
+        self.battle.user.active.volatile_statuses.append(constants.SLOW_START)
+        self.battle.user.active.volatile_status_durations[constants.SLOW_START] = 5
+        upkeep(self.battle, Upkeep())
+        assert (
+            5 == self.battle.user.active.volatile_status_durations[constants.SLOW_START]
         )
 
     def test_decrements_slowstart_volatile_duration(self):
@@ -13304,3 +13344,125 @@ class TestWrongItemAndSpeedGuesses:
         golduck.volatile_statuses.clear()
         golduck.hp = 0
         assert constants.Weather.RAIN == self.battle.effective_weather
+
+
+class TestEngineDurations:
+    @pytest.fixture(autouse=True)
+    def setup(self):
+        self.battle = Battle(None)
+        self.battle.generation = "gen9"
+        self.battle.mode = StandardBattleMode()
+        self.battle.turn = 1
+        self.battle.user.name = "p1"
+        self.battle.opponent.name = "p2"
+        self.battle.user.active = Pokemon("pikachu", 100)
+        self.battle.opponent.active = Pokemon("caterpie", 100)
+        self.active = self.battle.opponent.active
+        self.durations = self.active.volatile_status_durations
+
+    def process(self, *lines):
+        handlers = {
+            "move": (move, protocol_messages.Move),
+            "cant": (cant, protocol_messages.Cant),
+            "-start": (start_volatile_status, protocol_messages.Start),
+            "-end": (end_volatile_status, protocol_messages.End),
+            "-activate": (activate, protocol_messages.Activate),
+            "-damage": (damage, protocol_messages.Damage),
+            "-ability": (update_ability, protocol_messages.Ability),
+        }
+        for line in lines:
+            split_msg = line.split("|")
+            handler, message = handlers[split_msg[1]]
+            handler(self.battle, parse_as(message, split_msg))
+
+    @pytest.mark.parametrize("effect", ["move: Taunt", "Encore"])
+    def test_started_on_a_pokemon_that_has_not_moved(self, effect):
+        self.process("|move|p1a: Pikachu|Taunt|p2a: Caterpie")
+        self.process("|-start|p2a: Caterpie|{}".format(effect))
+        assert 0 == self.durations[self.active.volatile_statuses[0]]
+
+    @pytest.mark.parametrize("effect", ["move: Taunt", "Encore"])
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "|move|p2a: Caterpie|Tackle|p1a: Pikachu",
+            "|cant|p2a: Caterpie|par",
+            "|-damage|p2a: Caterpie|50/100|[from] confusion",
+        ],
+    )
+    def test_started_on_a_pokemon_that_has_moved(self, effect, message):
+        self.process(message, "|-start|p2a: Caterpie|{}".format(effect))
+        assert -1 == self.durations[self.active.volatile_statuses[0]]
+        upkeep(self.battle, Upkeep())
+        assert 0 == self.durations[self.active.volatile_statuses[0]]
+
+    def test_gen4_taunt_is_not_extended(self):
+        self.battle.generation = "gen4"
+        self.process(
+            "|move|p2a: Caterpie|Tackle|p1a: Pikachu",
+            "|-start|p2a: Caterpie|move: Taunt",
+        )
+        assert 0 == self.durations[constants.TAUNT]
+
+    def test_a_new_turn_forgets_that_a_pokemon_moved(self):
+        self.process("|move|p2a: Caterpie|Tackle|p1a: Pikachu")
+        turn(self.battle, parse_as(protocol_messages.Turn, ["", "turn", "2"]))
+        self.process("|-start|p2a: Caterpie|move: Taunt")
+        assert 0 == self.durations[constants.TAUNT]
+
+    @pytest.mark.parametrize(
+        "used_move, turns", [("Psychic Noise", 2), ("Heal Block", 5)]
+    )
+    def test_healblock(self, used_move, turns):
+        self.process(
+            "|move|p1a: Pikachu|{}|p2a: Caterpie".format(used_move),
+            "|-start|p2a: Caterpie|move: Heal Block",
+        )
+        assert turns == self.durations[constants.HEAL_BLOCK]
+
+    def test_healblock_from_psychicnoise_called_by_sleeptalk(self):
+        self.process(
+            "|move|p1a: Pikachu|Sleep Talk|p1a: Pikachu",
+            "|move|p1a: Pikachu|Psychic Noise|p2a: Caterpie|[from] move: Sleep Talk",
+            "|-start|p2a: Caterpie|move: Heal Block",
+        )
+        assert 2 == self.durations[constants.HEAL_BLOCK]
+
+    def test_throatchop(self):
+        self.process("|-start|p2a: Caterpie|Throat Chop|[silent]")
+        assert 2 == self.durations[constants.THROAT_CHOP]
+        self.process("|-end|p2a: Caterpie|Throat Chop|[silent]")
+        assert 0 == self.durations[constants.THROAT_CHOP]
+
+    @pytest.mark.parametrize("generation, turns", [("gen9", 5), ("gen4", 4)])
+    def test_partiallytrapped(self, generation, turns):
+        self.battle.generation = generation
+        self.process("|-activate|p2a: Caterpie|move: Whirlpool|[of] p1a: Pikachu")
+        assert turns == self.durations[constants.PARTIALLY_TRAPPED]
+        self.process("|-end|p2a: Caterpie|Whirlpool|[partiallytrapped]")
+        assert 0 == self.durations[constants.PARTIALLY_TRAPPED]
+
+    def test_confusion_counts_attempts_to_move(self):
+        self.process("|-start|p2a: Caterpie|confusion")
+        assert 0 == self.durations[constants.CONFUSION]
+        self.process(
+            "|-activate|p2a: Caterpie|confusion", "|-activate|p2a: Caterpie|confusion"
+        )
+        assert 2 == self.durations[constants.CONFUSION]
+        self.process("|-end|p2a: Caterpie|confusion")
+        assert 0 == self.durations[constants.CONFUSION]
+
+    @pytest.mark.parametrize(
+        "generation, message, triggered",
+        [
+            ("gen9", "|-ability|p2a: Caterpie|Intrepid Sword|boost", True),
+            ("gen9", "|-ability|p2a: Caterpie|Dauntless Shield|boost", True),
+            ("gen9", "|-activate|p2a: Caterpie|ability: Battle Bond", True),
+            ("gen9", "|-ability|p2a: Caterpie|Intimidate|boost", False),
+            ("gen8", "|-ability|p2a: Caterpie|Intrepid Sword|boost", False),
+        ],
+    )
+    def test_once_per_battle_ability(self, generation, message, triggered):
+        self.battle.generation = generation
+        self.process(message)
+        assert triggered == self.active.ability_triggered

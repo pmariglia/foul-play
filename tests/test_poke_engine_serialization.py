@@ -98,6 +98,32 @@ class TestBattleToPokeEngineState:
         assert "pikachu" == state.side_two.pokemon[0].id
 
 
+class TestVolatileStatusDurations:
+    def test_durations_and_triggered_ability_survive_serialization(self):
+        durations = {
+            constants.CONFUSION: 1,
+            constants.ENCORE: 2,
+            constants.LOCKED_MOVE: 1,
+            constants.SLOW_START: 4,
+            constants.TAUNT: -1,
+            constants.YAWN: 1,
+            constants.HEAL_BLOCK: 5,
+            constants.THROAT_CHOP: 2,
+            constants.PARTIALLY_TRAPPED: 3,
+        }
+        battle = small_battle()
+        battle.opponent.active.volatile_status_durations.update(durations)
+        battle.opponent.active.ability_triggered = True
+
+        state = battle_to_poke_engine_state(battle)
+        side = PokeEngineState.from_string(state.to_string()).side_two
+
+        assert durations == {
+            name: getattr(side.volatile_status_durations, name) for name in durations
+        }
+        assert [True, False] == [p.ability_triggered for p in side.pokemon[:2]]
+
+
 class TestStringMappings:
     def test_weather_strings(self):
         assert "rain" == get_weather_string(constants.Weather.RAIN)

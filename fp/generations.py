@@ -43,8 +43,15 @@ class GenerationMechanics:
     # being rounded down after them
     paralysis_is_a_speed_modifier: bool = False
 
-    # gen3/gen4 increment taunt duration at end-of-turn rather than when the move is used
-    taunt_duration_increments_end_of_turn: bool = False
+    # gen5+ taunt and encore end after a number of turns, and last a turn longer on a pokemon that has
+    # already moved. Before that encore is counted in moves
+    taunt_and_encore_extended_after_moving: bool = True
+
+    # the number of turns, including the one it starts in, that the engine expects e.g. whirlpool to last
+    partial_trapping_turns: int = 5
+
+    # gen9 dauntless shield, intrepid sword and battle bond only activate once per battle
+    has_once_per_battle_abilities: bool = True
 
     # the damage of toxic increases at the end of every turn, even when the damage is prevented.
     # in gen1/gen2 the damage is dealt after the pokemon moves instead
@@ -144,7 +151,7 @@ GEN9CHAMPIONS = replace(
     stat_calculation=StatCalculation.CHAMPIONS,
     max_pp=_champions_max_pp,
 )
-GEN8 = replace(GEN9)
+GEN8 = replace(GEN9, has_once_per_battle_abilities=False)
 GEN7 = replace(
     GEN8,
     heavy_duty_boots_exists=False,
@@ -169,7 +176,8 @@ GEN4 = replace(
     mimic_copies_5_pp=True,
     has_team_preview=False,
     rest_turns_reset_on_switch=False,
-    taunt_duration_increments_end_of_turn=True,
+    taunt_and_encore_extended_after_moving=False,
+    partial_trapping_turns=4,
     simple_doubles_effective_stages=True,
     baton_pass_keeps_opponent_trapped=True,
     berries_wait_for_forced_switches=True,
@@ -194,7 +202,6 @@ GEN2 = replace(
     paralysis_is_a_speed_modifier=False,
     locked_move_must_hit=False,
     locked_move_ends_at_end_of_turn=False,
-    taunt_duration_increments_end_of_turn=False,
     ability_weather_is_permanent=False,
     pressure_revealed_on_switch_in=True,
     tracks_consecutive_sleep_talks=False,

@@ -164,6 +164,52 @@ VOLATILES_PASSED_BY_BATON_PASS = {
 }
 
 
+SLOW_START_TURNS = 5
+HEAL_BLOCK_TURNS = 5
+PSYCHIC_NOISE_HEAL_BLOCK_TURNS = 2
+THROAT_CHOP_TURNS = 2
+
+# the turns that are left of these are counted, for others the turns that have passed
+VOLATILES_COUNTED_DOWN = (
+    constants.HEAL_BLOCK,
+    constants.THROAT_CHOP,
+    constants.PARTIALLY_TRAPPED,
+)
+
+ONCE_PER_BATTLE_ABILITIES = {"dauntlessshield", "intrepidsword", "battlebond"}
+
+
+def set_ability_triggered(battle, pkmn, ability: str):
+    if (
+        battle.gen.has_once_per_battle_abilities
+        and ability in ONCE_PER_BATTLE_ABILITIES
+    ):
+        logger.info("{} used {} for this battle".format(pkmn.name, ability))
+        pkmn.ability_triggered = True
+
+
+def count_down_volatiles(battle, pkmn):
+    """To be called at the end of the turn, when the volatiles that ended were removed"""
+    for volatile in VOLATILES_COUNTED_DOWN:
+        if volatile not in pkmn.volatile_statuses:
+            continue
+        # in gen1 the turns that have passed are counted when wrap is used
+        if (
+            volatile == constants.PARTIALLY_TRAPPED
+            and battle.gen.partial_trapping_mechanics
+        ):
+            continue
+        # it lasts longer than expected if it is still there, so expect it to end next turn
+        pkmn.volatile_status_durations[volatile] = max(
+            pkmn.volatile_status_durations[volatile] - 1, 1
+        )
+        logger.info(
+            "{} has {} turns of {} left".format(
+                pkmn.name, pkmn.volatile_status_durations[volatile], volatile
+            )
+        )
+
+
 def remove_stockpile(pkmn):
     pkmn.volatile_statuses = [
         vs for vs in pkmn.volatile_statuses if not vs.startswith("stockpile")
@@ -653,6 +699,7 @@ def switch_or_drag(battle, msg: Switch):
 
     side.active = pkmn
     side.switched_in_this_turn = True
+    side.moved_this_turn = False
     side.recharges_next_turn = False
 
     if battle.gen.truant_starts_on_switch_in and battle.turn and loafs_around(pkmn):
@@ -944,6 +991,7 @@ def _heal_or_damage(battle, msg: Heal | Damage):
     if kwargs.is_from(constants.CONFUSION):
         # a dance copied by dancer can be stopped too, the next move is the pokemon's own
         side.dancer_activated = False
+        side.moved_this_turn = True
         remove_destiny_bond(pkmn)
         # glaive rush's drawback ends before the pokemon hits itself
         if constants.GLAIVE_RUSH in pkmn.volatile_statuses:
@@ -1206,6 +1254,7 @@ def move(battle, msg: Move):
         msg.kwargs.from_ is not None and msg.kwargs.from_.id not in CHOSEN_MOVE_SOURCES
     )
     battle.other_side(side).last_used_move_is_over = True
+    battle.last_announced_move = msg.move_id
 
     # `used_move` and `move_name` will be the same EXCEPT when an opponent's
     # damaging z-move is used whose base-move cannot be known.
@@ -1341,6 +1390,7 @@ def move(battle, msg: Move):
             pkmn.ability = ability
         return
 
+    side.moved_this_turn = True
     remove_destiny_bond(pkmn)
     # |move|p1a: Slaking|Earthquake|p2a: Heatran
     tried_to_move_with_truant(battle, pkmn)
@@ -1350,22 +1400,14 @@ def move(battle, msg: Move):
         logger.info("Removing glaiverush from {}".format(pkmn.name))
         remove_volatile(pkmn, constants.GLAIVE_RUSH)
 
-    if "encore" in pkmn.volatile_statuses:
-        pkmn.volatile_status_durations["encore"] += 1
+    if (
+        constants.ENCORE in pkmn.volatile_statuses
+        and not battle.gen.taunt_and_encore_extended_after_moving
+    ):
+        pkmn.volatile_status_durations[constants.ENCORE] += 1
         logger.info(
             "Incrementing encore duration for {} to {}".format(
-                pkmn.name, pkmn.volatile_status_durations["encore"]
-            )
-        )
-
-    if (
-        "taunt" in pkmn.volatile_statuses
-        and not battle.gen.taunt_duration_increments_end_of_turn
-    ):
-        pkmn.volatile_status_durations[constants.TAUNT] += 1
-        logger.info(
-            "Incrementing taunt duration for {} to {}".format(
-                pkmn.name, pkmn.volatile_status_durations[constants.TAUNT]
+                pkmn.name, pkmn.volatile_status_durations[constants.ENCORE]
             )
         )
 
@@ -1668,6 +1710,16 @@ def activate(battle, msg: Activate):
         logger.info("{} has the item {}".format(pkmn.name, item))
         pkmn.item = item
 
+    # the longer a pokemon has been confused, the more likely it is that the confusion ends
+    # |-activate|p2a: Slowking|confusion
+    if effect.id == constants.CONFUSION:
+        pkmn.volatile_status_durations[constants.CONFUSION] += 1
+        logger.info(
+            "Incrementing confusion duration for {} to {}".format(
+                pkmn.name, pkmn.volatile_status_durations[constants.CONFUSION]
+            )
+        )
+
     # gen5+: |-activate|p1a: Dusclops|Skill Swap|Overgrow|Pressure|[of] p2a: Venusaur
     # gen3/gen4: |-activate|p1a: Dusclops|Skill Swap|||[of] p2a: Venusaur
     if effect.id == "skillswap":
@@ -1677,6 +1729,9 @@ def activate(battle, msg: Activate):
         ability = effect.id
         logger.info("Setting {}'s ability to {}".format(pkmn.name, ability))
         pkmn.ability = ability
+
+        # |-activate|p1a: Greninja|ability: Battle Bond
+        set_ability_triggered(battle, pkmn, ability)
 
         # |-activate|p1a: Gardevoir|ability: Dancer
         # |move|p1a: Gardevoir|Quiver Dance||[still]
@@ -1702,6 +1757,9 @@ def activate(battle, msg: Activate):
         ):
             logger.info("{} was partially trapped by {}".format(pkmn.name, move_name))
             pkmn.volatile_statuses.append(constants.PARTIALLY_TRAPPED)
+            pkmn.volatile_status_durations[constants.PARTIALLY_TRAPPED] = (
+                battle.gen.partial_trapping_turns
+            )
 
 
 def anim(battle, msg: Anim):
@@ -1833,10 +1891,35 @@ def start_volatile_status(battle, msg: Start):
         pkmn.substitute_hit = False
 
     if volatile_status == constants.SLOW_START:
-        logger.info("{} started slow start - setting slow_start to 6".format(pkmn.name))
-        pkmn.volatile_status_durations[constants.SLOW_START] = 6
+        logger.info(
+            "{} started slow start - setting slow_start to {}".format(
+                pkmn.name, SLOW_START_TURNS
+            )
+        )
+        pkmn.volatile_status_durations[constants.SLOW_START] = SLOW_START_TURNS
+
+    # the turn it starts in does not count for a pokemon that has already moved
+    if (
+        volatile_status in (constants.TAUNT, constants.ENCORE)
+        and battle.gen.taunt_and_encore_extended_after_moving
+    ):
+        pkmn.volatile_status_durations[volatile_status] = (
+            -1 if side.moved_this_turn else 0
+        )
+
+    if volatile_status == constants.HEAL_BLOCK:
+        pkmn.volatile_status_durations[constants.HEAL_BLOCK] = (
+            PSYCHIC_NOISE_HEAL_BLOCK_TURNS
+            if battle.last_announced_move == "psychicnoise"
+            else HEAL_BLOCK_TURNS
+        )
+
+    # |-start|p1a: Primarina|Throat Chop|[silent]
+    if volatile_status == constants.THROAT_CHOP:
+        pkmn.volatile_status_durations[constants.THROAT_CHOP] = THROAT_CHOP_TURNS
 
     if volatile_status == constants.CONFUSION:
+        pkmn.volatile_status_durations[constants.CONFUSION] = 0
         if not battle.gen.berries_wait_for_forced_switches:
             rule_out_lum_berry(battle, pkmn, battle.other_side(side).active)
         # gen2: |-start|p1a: Snorlax|confusion|[silent]
@@ -1900,6 +1983,7 @@ def end_volatile_status(battle, msg: End):
                 pkmn.volatile_statuses.remove(vs)
     elif constants.PARTIALLY_TRAPPED in kwargs:
         remove_volatile(pkmn, constants.PARTIALLY_TRAPPED)
+        pkmn.volatile_status_durations[constants.PARTIALLY_TRAPPED] = 0
     elif volatile_status == "illusion":
         # |replace|p1a: Zoroark|Zoroark, L84, M
         # |-end|p1a: Zoroark|Illusion
@@ -2425,6 +2509,10 @@ def update_ability(battle, msg: Ability):
     ability = normalize_name(msg.ability)
     kwargs = msg.kwargs
 
+    # |-ability|p1a: Zacian|Intrepid Sword|boost
+    if "boost" in msg.args:
+        set_ability_triggered(battle, side.active, ability)
+
     if (
         kwargs.from_ is not None
         and kwargs.from_.kind in (EffectKind.ABILITY, EffectKind.MOVE)
@@ -2689,6 +2777,12 @@ def cant(battle, msg: Cant):
     side.active.acted_since_switch_in = True
     side.active.volatile_status_durations["rollout"] = 0
 
+    # e.g. dazzling is shown for the pokemon that has the ability, not for the one that could not move
+    if not side.dancer_activated and (
+        msg.reason.kind != EffectKind.ABILITY or msg.reason.id == "truant"
+    ):
+        side.moved_this_turn = True
+
     # a dance copied by dancer can be stopped too, e.g. by sleep
     side.dancer_activated = False
 
@@ -2856,9 +2950,18 @@ def upkeep(battle, _: Upkeep):
         side_string = "opponent" if side == battle.opponent else "user"
 
         if (
-            "taunt" in side.active.volatile_statuses
-            and battle.gen.taunt_duration_increments_end_of_turn
+            constants.ENCORE in side.active.volatile_statuses
+            and battle.gen.taunt_and_encore_extended_after_moving
         ):
+            side.active.volatile_status_durations[constants.ENCORE] += 1
+            logger.info(
+                "Incrementing encore duration for {} to {}".format(
+                    side_string,
+                    side.active.volatile_status_durations[constants.ENCORE],
+                )
+            )
+
+        if constants.TAUNT in side.active.volatile_statuses:
             side.active.volatile_status_durations[constants.TAUNT] += 1
             logger.info(
                 "Incrementing taunt duration for {} to {}".format(
@@ -2974,7 +3077,12 @@ def upkeep(battle, _: Upkeep):
                     pkmn.volatile_status_durations[constants.YAWN],
                 )
             )
-        if constants.SLOW_START in pkmn.volatile_statuses:
+        count_down_volatiles(battle, pkmn)
+        # the turn it switched in does not count
+        if (
+            constants.SLOW_START in pkmn.volatile_statuses
+            and not side.switched_in_this_turn
+        ):
             pkmn.volatile_status_durations[constants.SLOW_START] -= 1
             logger.info(
                 "Decremented slow start duration for {} to {}".format(
@@ -3140,6 +3248,8 @@ def turn(battle, msg: Turn):
     battle.turn = msg.number
     battle.user.switched_in_this_turn = False
     battle.opponent.switched_in_this_turn = False
+    battle.user.moved_this_turn = False
+    battle.opponent.moved_this_turn = False
 
     if battle.gen.berries_wait_for_forced_switches:
         for side in (battle.user, battle.opponent):

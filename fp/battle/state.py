@@ -98,6 +98,8 @@ class Battle:
         self.team_preview = False
 
         self.turn = False
+        # the last move that was shown, including one that was called by e.g. sleep talk
+        self.last_announced_move = None
 
         self.started = False
         self.rqid = None
@@ -293,6 +295,8 @@ class Battler:
         self.used_protect_this_turn = False
         self.toxic_orb_activated_this_turn = False
         self.switched_in_this_turn = False
+        # whether the active pokemon used its turn, even if something stopped it from moving
+        self.moved_this_turn = False
         self.recharges_next_turn = False
         self.locked_move_continues = False
         self.wish = (0, 0)
@@ -842,6 +846,8 @@ class Pokemon:
         self.rest_turns = 0
         self.sleep_turns = 0
         self.knocked_off = False
+        # whether an ability that only works once per battle was used, e.g. intrepid sword
+        self.ability_triggered = False
         self.can_mega_evo = False
         self.can_ultra_burst = False
         self.can_dynamax = False

@@ -93,7 +93,7 @@ function effectStates(effects) {
 	const out = {};
 	for (const [id, state] of Object.entries(effects)) {
 		out[id] = {};
-		for (const key of ['duration', 'layers', 'counter', 'bestStat', 'hp']) {
+		for (const key of ['duration', 'layers', 'counter', 'bestStat', 'hp', 'time']) {
 			if (['number', 'string'].includes(typeof state[key])) out[id][key] = state[key];
 		}
 	}
@@ -117,6 +117,7 @@ function pokemonSnapshot(pokemon, secretlyInvolved) {
 		toxicStage: pokemon.status === 'tox' ? pokemon.statusState.stage : 0,
 		item: pokemon.item,
 		ability: pokemon.ability,
+		abilityTriggered: battle.gen === 9 && !!(pokemon.swordBoost || pokemon.shieldBoost || pokemon.bondTriggered),
 		types: pokemon.types.map(type => type.toLowerCase()),
 		teraType: battle.gen === 9 ? toID(pokemon.teraType) : '',
 		terastallized: toID(pokemon.terastallized),
@@ -148,7 +149,7 @@ function snapshot() {
 		const active = side.active[0];
 		const volatiles = active ? effectStates(active.volatiles) : {};
 		// kept on the ability rather than as a volatile, but shown to the players like a volatile
-		if (active?.ability === 'slowstart' && active.abilityState.counter) volatiles.slowstart = {};
+		if (active?.ability === 'slowstart' && active.abilityState.counter) volatiles.slowstart = { counter: active.abilityState.counter };
 		sides[side.id] = {
 			pokemon: side.pokemon.map(p => pokemonSnapshot(p, secretlyInvolved)),
 			boosts: active ? { ...active.boosts } : {},
