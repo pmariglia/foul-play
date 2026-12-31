@@ -5,6 +5,7 @@ from copy import deepcopy
 from fp.config import FoulPlayConfig
 from fp.constants import BattleType
 from fp.battle.state import Battle, Pokemon
+from fp.data.sets import RAW_COUNT, SmogonSets
 from fp.modes import BATTLE_MODES, battle_mode
 from fp.modes.base import BattleMode, format_decision
 from fp.modes.battle_factory import (
@@ -249,3 +250,31 @@ class TestModeRegistry:
     def test_base_mode_get_all_remaining_sets_raises(self):
         with pytest.raises(ValueError):
             BattleMode().get_all_remaining_sets(Pokemon("pikachu", 100))
+
+
+@pytest.mark.parametrize("mode", [StandardBattleMode(), BSSMode()])
+class TestSampleMegaEvolutionWithoutUsage:
+    # greninjamega has no usage stats
+    @pytest.fixture(autouse=True)
+    def _setup(self, mode):
+        self.battle = Battle(None)
+        self.battle.mode = mode
+        self.greninja = Pokemon("greninja", 100)
+        self.battle.opponent.active = self.greninja
+        self.smogon_sets = SmogonSets()
+        self.smogon_sets.all_pkmn_counts = {
+            "greninja": {RAW_COUNT: 10},
+            "venusaur": {RAW_COUNT: 10},
+            "venusaurmega": {RAW_COUNT: 20},
+        }
+
+    def test_does_not_crash_when_no_mega_has_usage(self, mode):
+        mode.sample_mega_evolution(self.battle, 0, self.smogon_sets)
+        assert self.greninja.mega_name is None
+
+    def test_samples_the_mega_that_has_usage(self, mode):
+        venusaur = Pokemon("venusaur", 100)
+        self.battle.opponent.reserve = [venusaur]
+        mode.sample_mega_evolution(self.battle, 0, self.smogon_sets)
+        assert self.greninja.mega_name is None
+        assert venusaur.mega_name == "venusaurmega"
