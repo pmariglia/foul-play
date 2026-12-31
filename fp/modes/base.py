@@ -45,6 +45,9 @@ class BattleMode:
             for mega_info in possible_mega_evos:
                 if not smogon_sets.mega_lower_usage_than_non_mega(pkmn, mega_info[0]):
                     mega_usage_rate = smogon_sets.get_raw_count(mega_info[0])
+                    # nobody used this mega in the stats, so it can't be sampled by usage
+                    if mega_usage_rate is None:
+                        continue
                     mega_formes_to_select_from.append(
                         (pkmn, mega_info, mega_usage_rate)
                     )
