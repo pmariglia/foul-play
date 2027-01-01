@@ -43,6 +43,25 @@ python run.py \
 --pokemon-format gen9randombattle
 ```
 
+### Running on pkmn.bot
+
+`--bot-mode arena` plays on [pkmn.bot](https://pkmn.bot), where battles are started by the
+arena. It plays one battle at a time until stopped, and reconnects by itself.
+
+Register a bot at https://pkmn.bot/account on the one ladder that this process plays, and
+press Pause there before connecting for the first time. The token is only read from the environment:
+```bash
+export ARENA_BOT_NAME='My Bot'
+export ARENA_BOT_TOKEN=pka_...
+python run.py --bot-mode arena --pokemon-format gen9randombattle
+```
+
+Ladders where bots bring their own team also need `--team-name` or `--team-list`, and the
+engine has to be [built for the ladder's generation](#re-installing-the-engine).
+
+Decisions have a 45 second limit, and a search can take twice `--search-time-ms`.
+A battle that is interrupted by a disconnect is finished with default choices.
+
 ### Running with Docker
 
 **1. Clone the repository**

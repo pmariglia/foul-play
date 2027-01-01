@@ -8,6 +8,8 @@ from typing import Optional
 
 from fp.format_spec import FormatSpec
 
+ARENA_WEBSOCKET_URI = "wss://pkmn.bot/showdown/websocket"
+
 
 class CustomFormatter(logging.Formatter):
     def format(self, record):
@@ -63,6 +65,7 @@ class BotModes(Enum):
     challenge_user = auto()
     accept_challenge = auto()
     search_ladder = auto()
+    arena = auto()
 
 
 class _FoulPlayConfig:
@@ -94,14 +97,22 @@ class _FoulPlayConfig:
         parser = argparse.ArgumentParser()
         parser.add_argument(
             "--websocket-uri",
-            required=True,
-            help="The PokemonShowdown websocket URI, e.g. wss://sim3.psim.us/showdown/websocket",
+            default=None,
+            help="The PokemonShowdown websocket URI, e.g. wss://sim3.psim.us/showdown/websocket. "
+            "Required unless bot_mode is `arena`, which defaults to pkmn.bot",
         )
-        parser.add_argument("--ps-username", required=True)
+        parser.add_argument(
+            "--ps-username",
+            default=None,
+            help="Required unless bot_mode is `arena`, which defaults to $ARENA_BOT_NAME",
+        )
         parser.add_argument("--ps-password", default=None)
         parser.add_argument("--ps-avatar", default=None)
         parser.add_argument(
-            "--bot-mode", required=True, choices=[e.name for e in BotModes]
+            "--bot-mode",
+            required=True,
+            choices=[e.name for e in BotModes],
+            help="`arena` plays on pkmn.bot until stopped, with the token in $ARENA_BOT_TOKEN",
         )
         parser.add_argument(
             "--user-to-challenge",
@@ -150,7 +161,7 @@ class _FoulPlayConfig:
             "--run-count",
             type=int,
             default=1,
-            help="Number of PokemonShowdown battles to run",
+            help="Number of PokemonShowdown battles to run. Ignored if bot_mode is `arena`",
         )
         parser.add_argument(
             "--team-name",
@@ -183,6 +194,21 @@ class _FoulPlayConfig:
         )
 
         args = parser.parse_args()
+        if args.bot_mode == BotModes.arena.name:
+            self.apply_arena_defaults(parser, args)
+        missing = [
+            flag
+            for flag, value in (
+                ("--websocket-uri", args.websocket_uri),
+                ("--ps-username", args.ps_username),
+            )
+            if value is None
+        ]
+        if missing:
+            parser.error(
+                "the following arguments are required: {}".format(", ".join(missing))
+            )
+
         self.websocket_uri = self.get_websocket(args.websocket_uri)
         self.username = args.ps_username
         self.password = args.ps_password
@@ -209,6 +235,23 @@ class _FoulPlayConfig:
         self.log_to_file = args.log_to_file
 
         self.validate_config()
+
+    @staticmethod
+    def apply_arena_defaults(parser, args):
+        if args.ps_password is not None:
+            parser.error("set $ARENA_BOT_TOKEN instead of --ps-password")
+        if args.ps_avatar is not None:
+            parser.error("--ps-avatar is not supported by the arena")
+        if args.save_replay != SaveReplay.never.name:
+            parser.error("--save-replay is not supported by the arena")
+
+        args.websocket_uri = args.websocket_uri or ARENA_WEBSOCKET_URI
+        args.ps_username = args.ps_username or os.environ.get("ARENA_BOT_NAME")
+        args.ps_password = os.environ.get("ARENA_BOT_TOKEN")
+        if not args.ps_username:
+            parser.error("set $ARENA_BOT_NAME or --ps-username")
+        if not args.ps_password:
+            parser.error("set $ARENA_BOT_TOKEN to the bot's token")
 
     @staticmethod
     def get_websocket(websocket_uri) -> str:

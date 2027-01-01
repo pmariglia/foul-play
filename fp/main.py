@@ -2,6 +2,7 @@ import json
 import logging
 from copy import deepcopy
 
+from fp.arena import run_arena
 from fp.config import FoulPlayConfig, init_logging, BotModes
 
 from fp.modes import battle_mode
@@ -47,6 +48,14 @@ async def run_foul_play():
 
     original_pokedex = deepcopy(pokedex)
     original_move_json = deepcopy(all_move_json)
+
+    if FoulPlayConfig.bot_mode == BotModes.arena:
+        await run_arena(
+            lambda: check_dictionaries_are_unmodified(
+                original_pokedex, original_move_json
+            )
+        )
+        return
 
     ps_websocket_client = await PSWebsocketClient.create(
         FoulPlayConfig.username, FoulPlayConfig.password, FoulPlayConfig.websocket_uri
