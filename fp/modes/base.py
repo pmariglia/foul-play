@@ -10,6 +10,7 @@ from fp.battle.state import Battle, Battler, LastUsedMove, Pokemon
 from fp.config import FoulPlayConfig
 from fp.constants import BattleType
 from fp.data.sets import SmogonSets
+from fp.battle.protocol import parse_teamsize_lines
 from fp.search.main import find_best_move
 from fp.websocket_client import PSWebsocketClient
 
@@ -140,12 +141,18 @@ class BattleMode:
         # e.g.
         # '>battle-gen9randombattle-44733
         # |player|p1|OpponentName|2|'
+        pending_teamsize = []
         while True:
             msg = await ps_websocket_client.receive_message()
+            if "|teamsize|" in msg:
+                pending_teamsize.append(msg)
             if "|player|" in msg and battle.opponent.account_name in msg:
                 battle.opponent.name = msg.split("|")[2]
                 battle.user.name = constants.ID_LOOKUP[battle.opponent.name]
                 break
+
+        for ts_msg in pending_teamsize:
+            parse_teamsize_lines(battle, ts_msg)
 
         return battle, msg
 

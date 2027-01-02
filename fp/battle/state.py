@@ -218,6 +218,7 @@ class Battler:
         self.future_sight = (0, "")
 
         self.account_name = None
+        self.team_size = 6
 
         self.team_dict = None
 
