@@ -2264,7 +2264,7 @@ def turn(battle, split_msg):
 
 
 def noinit(battle, split_msg):
-    if split_msg[2] == "rename":
+    if len(split_msg) >= 4 and split_msg[2] == "rename":
         battle.battle_tag = split_msg[3]
         logger.info("Renamed battle to {}".format(battle.battle_tag))
 
@@ -2282,6 +2282,10 @@ def update_battle(battle: Battle, msg: str):
             process_battle_updates(battle)
             return not battle.wait
         else:
+            if action == "noinit":
+                # Apply room renames immediately so subsequent sends and
+                # battle_is_finished() don't wait for the next |request|.
+                noinit(battle, split_msg)
             battle.msg_list.append(line)
 
     return False
