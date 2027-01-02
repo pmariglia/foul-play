@@ -2,7 +2,7 @@ import logging
 
 from fp import constants
 from fp.battle.inference import is_opponent
-from fp.battle.protocol import process_battle_updates
+from fp.battle.protocol import parse_teamsize_lines, process_battle_updates
 from fp.battle.helpers import random_battles_evs, type_effectiveness_modifier
 from fp.battle.state import Pokemon
 from fp.config import FoulPlayConfig
@@ -37,6 +37,7 @@ class RandomBattleMode(BattleMode):
         self.datasets.initialize(battle.format_spec)
 
         while True:
+            parse_teamsize_lines(battle, msg)
             if constants.START_STRING in msg:
                 battle.started = True
 

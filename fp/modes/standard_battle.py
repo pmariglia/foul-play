@@ -2,7 +2,7 @@ import logging
 
 from fp import constants
 from fp.battle.inference import is_opponent
-from fp.battle.protocol import process_battle_updates
+from fp.battle.protocol import parse_teamsize_lines, process_battle_updates
 from fp.battle.helpers import maximum_ev
 from fp.config import FoulPlayConfig
 from fp.constants import BattleType
@@ -38,6 +38,7 @@ class StandardBattleMode(BattleMode):
 
         if not battle.gen.has_team_preview:
             while True:
+                parse_teamsize_lines(battle, msg)
                 if constants.START_STRING in msg:
                     battle.started = True
 

@@ -2269,6 +2269,27 @@ def noinit(battle, split_msg):
         logger.info("Renamed battle to {}".format(battle.battle_tag))
 
 
+def teamsize(battle: Battle, split_msg):
+    if len(split_msg) < 4:
+        return
+    side = split_msg[2].strip()
+    try:
+        size = int(split_msg[3].strip())
+    except ValueError:
+        return
+    if side == battle.user.name:
+        battle.user.team_size = size
+    elif side == battle.opponent.name:
+        battle.opponent.team_size = size
+
+
+def parse_teamsize_lines(battle: Battle, msg: str):
+    for line in msg.split("\n"):
+        split_msg = line.split("|")
+        if len(split_msg) >= 4 and split_msg[1].strip() == "teamsize":
+            teamsize(battle, split_msg)
+
+
 def update_battle(battle: Battle, msg: str):
     msg_lines = msg.split("\n")
     for line in msg_lines:
@@ -2346,6 +2367,7 @@ def process_battle_updates(battle: Battle):
             "inactiveoff": inactiveoff,
             "turn": turn,
             "noinit": noinit,
+            "teamsize": teamsize,
         }
 
         function_to_call = battle_modifiers_lookup.get(action)

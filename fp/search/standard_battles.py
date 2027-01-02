@@ -282,11 +282,14 @@ def populate_standardbattle_unrevealed_pkmn(battle: Battle):
         existing_pkmn.append(battle.opponent.active)
         num_revealed_pkmn += 1
 
-    if num_revealed_pkmn == 6:
+    team_size = battle.opponent.team_size
+    if num_revealed_pkmn >= team_size:
         return
 
-    logger.info("Sampling {} unrevealed pokemon".format(6 - num_revealed_pkmn))
-    while num_revealed_pkmn < 6:
+    logger.info(
+        "Sampling {} unrevealed pokemon".format(team_size - num_revealed_pkmn)
+    )
+    while num_revealed_pkmn < team_size:
         pkmn = sample_standardbattle_pokemon(existing_pkmn, battle.mode)
         existing_pkmn.append(pkmn)
         battle.opponent.reserve.append(pkmn)
